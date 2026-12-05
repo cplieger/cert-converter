@@ -15,11 +15,18 @@ import (
 
 // errEmptyPassword indicates the resolved PFX password is blank — empty, entirely
 // Unicode whitespace, or entirely invisible formatting runes — and the
-// PFX_ALLOW_EMPTY_PASSWORD opt-out is not set.
+// PFX_ALLOW_EMPTY_PASSWORD opt-out is not set. Each return site appends the
+// remedy for the channel that supplied the value.
 var errEmptyPassword = errors.New(
-	"the resolved PFX password is empty or blank, meaning whitespace-only or invisible formatting characters only. " +
-		"Set PFX_PASSWORD, write a non-blank secret " +
-		"to the file named by PFX_PASSWORD_FILE, or set PFX_ALLOW_EMPTY_PASSWORD=true",
+	"the resolved PFX password is empty or blank, meaning whitespace-only or invisible formatting characters only",
+)
+
+// The remedies for errEmptyPassword: a configured file wins over PFX_PASSWORD,
+// so setting PFX_PASSWORD alone cannot fix a blank file.
+const (
+	emptyOutputFileRemedy = "Write a password into the file PFX_PASSWORD_FILE names, or unset PFX_PASSWORD_FILE and set PFX_PASSWORD, " +
+		"or set PFX_ALLOW_EMPTY_PASSWORD=true"
+	emptyOutputEnvRemedy = "Set PFX_PASSWORD, or set PFX_ALLOW_EMPTY_PASSWORD=true"
 )
 
 // errUnencodablePassword indicates the configured password contains invalid UTF-8,
@@ -48,13 +55,14 @@ const (
 )
 
 // resolvedPassword is the outcome of the PFX-password channel resolution: the value, its
-// classification, the variable an operator must edit to change it, and whether a blank
+// classification, the variable an operator must edit to change it, whether a blank
 // secret FILE is what the opt-out let through (suppresses warnPasswordStrength's generic
-// guidance).
+// guidance), and the path of the file that supplied it, if one did.
 type resolvedPassword struct {
 	Value     masked.Secret
 	Status    passwordStatus
 	Channel   string
+	FilePath  string
 	BlankFile bool
 }
 
@@ -79,9 +87,8 @@ func resolvePassword() (resolvedPassword, error) {
 		}
 	}
 	status := classifyPassword(password)
-	rawAllowEmpty := os.Getenv("PFX_ALLOW_EMPTY_PASSWORD")
-	allowEmpty, allowEmptyRecognized := allowEmptyPassword(rawAllowEmpty)
-	warnUnrecognizedAllowEmptyPassword(rawAllowEmpty, allowEmptyRecognized)
+	allowEmpty, allowEmptyRecognized := allowEmptyPassword(os.Getenv("PFX_ALLOW_EMPTY_PASSWORD"))
+	warnUnrecognizedAllowEmptyPassword(allowEmptyRecognized)
 	// Asked before the blank guard: the invisible-rune class includes the
 	// supplementary variation selectors (U+E0100-U+E01EF), which are non-BMP and so
 	// unencodable by PKCS#12 regardless of blankness.
@@ -91,13 +98,13 @@ func resolvePassword() (resolvedPassword, error) {
 	if status != passwordConfigured && !allowEmpty {
 		switch {
 		case blankSecretFile != nil:
-			return resolvedPassword{}, fmt.Errorf("%w: %w", errEmptyPassword, blankSecretFile)
+			return resolvedPassword{}, fmt.Errorf("%w: %w. %s", errEmptyPassword, blankSecretFile, emptyOutputFileRemedy)
 		case source == envx.SecretSourceFile:
 			// An invisible-only mounted secret is blank only after
 			// classification, so envx carries no error naming the channel here.
-			return resolvedPassword{}, fmt.Errorf("%w. The value was supplied via %s", errEmptyPassword, channel)
+			return resolvedPassword{}, fmt.Errorf("%w. The value was supplied via %s. %s", errEmptyPassword, channel, emptyOutputFileRemedy)
 		}
-		return resolvedPassword{}, errEmptyPassword
+		return resolvedPassword{}, fmt.Errorf("%w. %s", errEmptyPassword, emptyOutputEnvRemedy)
 	}
 	// Below every refusal, so a file that stops startup never draws advice to
 	// remove the working PFX_PASSWORD.
@@ -107,8 +114,19 @@ func resolvePassword() (resolvedPassword, error) {
 		Value:     masked.NewSecret(password),
 		Status:    status,
 		Channel:   channel,
+		FilePath:  secretFilePath("PFX_PASSWORD", source),
 		BlankFile: blankSecretFile != nil,
 	}, nil
+}
+
+// secretFilePath is the path KEY_FILE names when that file supplied KEY's value.
+// envx accepted the same path a moment earlier, so the check cannot fail here.
+func secretFilePath(key envx.Key, source envx.SecretSource) string {
+	if source != envx.SecretSourceFile {
+		return ""
+	}
+	path, _, _ := envx.SecretFilePath(key)
+	return path
 }
 
 // classifyPassword is the single home for the blank-password predicate: every consumer
@@ -155,12 +173,14 @@ func allowEmptyPassword(raw string) (allow, recognized bool) {
 
 // warnUnrecognizedAllowEmptyPassword reports a PFX_ALLOW_EMPTY_PASSWORD value that
 // matches neither documented spelling (1/yes/on are deliberately rejected).
-func warnUnrecognizedAllowEmptyPassword(raw string, recognized bool) {
+// Unlike the other unrecognized-setting warnings it omits the raw value: a
+// Compose file that fills the opt-out from the password's secret by mistake
+// would otherwise write the password to the log.
+func warnUnrecognizedAllowEmptyPassword(recognized bool) {
 	if recognized {
 		return
 	}
-	slog.Warn("unrecognized PFX_ALLOW_EMPTY_PASSWORD, treating as false",
-		"value", rejectedValue(strings.TrimSpace(raw)), "expected", "true or false")
+	slog.Warn("unrecognized PFX_ALLOW_EMPTY_PASSWORD, treating as false", "expected", "true or false")
 }
 
 // checkPasswordEncodable rejects password shapes PKCS#12 cannot preserve.

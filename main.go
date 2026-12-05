@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/cplieger/cert-converter/internal/config"
+	"github.com/cplieger/cert-converter/internal/layout"
 	"github.com/cplieger/cert-converter/internal/logtext"
 	"github.com/cplieger/cert-converter/internal/mounts"
 	"github.com/cplieger/cert-converter/internal/obs"
@@ -227,6 +229,7 @@ func run() int {
 		slog.Error("invalid configuration", "error", logtext.Path(err.Error()))
 		return 1
 	}
+	secretFiles := layout.NewSecretFiles(secretFilesUnder(cfg.SecretFilePaths, requiredVolumes.Input))
 
 	slog.Info("starting cert watcher", slices.Concat(
 		[]any{
@@ -251,7 +254,7 @@ func run() int {
 			"input_password_configured", cfg.InputPasswordReady,
 			"output_formats", strings.Join(cfg.Formats.Names(), ","), "output_layout", string(cfg.Layout),
 			"output_lifecycle", string(cfg.Lifecycle), "max_scan_entries", cfg.MaxScanEntries,
-			"excluded_input_paths", logtext.Path(strings.Join(cfg.Exclude.Paths(), ",")),
+			"excluded_input_paths", excludedPathsAttr(cfg.Exclude.Paths(), secretFiles),
 			"metrics_listen_addr", logtext.Path(cfg.MetricsListenAddr),
 		},
 	)...)
@@ -300,7 +303,8 @@ func run() int {
 		LayoutExplicit:     cfg.LayoutExplicit,
 		// Enumerated but never converted; their artifacts stay protected from the
 		// orphan reaper, so a mistyped exclusion cannot become a deletion.
-		Exclude: cfg.Exclude,
+		Exclude:     cfg.Exclude,
+		SecretFiles: secretFiles,
 		// internal/config owns MAX_SCAN_ENTRIES' name, default, ceiling and every
 		// diagnostic for a repaired value; internal/process takes the budget as
 		// injected state and deliberately does not import internal/config, so this
@@ -322,8 +326,51 @@ func run() int {
 		// Same MAX_SCAN_ENTRIES budget the scanner gets: both walks cross the same
 		// /input tree, and watches for directories the scan will never reach can
 		// produce no conversion.
-		watch.WithMaxEntries(cfg.MaxScanEntries))
+		watch.WithMaxEntries(cfg.MaxScanEntries),
+		watch.WithSecretFiles(secretFiles))
 	return reportWatchExit(ctx, w.Run(ctx))
+}
+
+// excludedPathsAttr renders the excluded paths for the startup record, leaving
+// out any entry that is a secret file so the record cannot say where one lives.
+func excludedPathsAttr(paths []string, secrets layout.SecretFiles) string {
+	return logtext.Path(strings.Join(slices.DeleteFunc(paths, secrets.Holds), ","))
+}
+
+// secretFilesUnder returns the input-root-relative paths of the secret files
+// that sit under inputRoot, the form both walks enumerate. A file configured
+// outside /input is never walked, so it is dropped. The literal root and its
+// symlink-resolved form are both tried, so a path spelled through either one
+// maps to the same root-relative path.
+func secretFilesUnder(paths []string, inputRoot string) []string {
+	roots := []string{inputRoot}
+	if resolved, err := filepath.EvalSymlinks(inputRoot); err == nil {
+		roots = append(roots, resolved)
+	}
+	var rels []string
+	for _, p := range paths {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			continue
+		}
+		rels = append(rels, relsUnder(abs, roots)...)
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			rels = append(rels, relsUnder(resolved, roots)...)
+		}
+	}
+	slices.Sort(rels)
+	return slices.Compact(rels)
+}
+
+// relsUnder returns abs's path relative to each root it sits under.
+func relsUnder(abs string, roots []string) []string {
+	var rels []string
+	for _, root := range roots {
+		if rel, err := filepath.Rel(root, abs); err == nil && filepath.IsLocal(rel) {
+			rels = append(rels, rel)
+		}
+	}
+	return rels
 }
 
 // drainOnShutdown makes the verdict unhealthy for good the moment ctx ends,

@@ -217,3 +217,29 @@ func (e ExcludeSet) Excludes(rel string) bool {
 
 // Paths returns the cleaned members, for the composition root's startup record.
 func (e ExcludeSet) Paths() []string { return slices.Clone(e.paths) }
+
+// SecretSkipMsg is the one record a walk emits for a secret file it skips. It
+// names no path, so the record cannot disclose where the secret lives.
+const SecretSkipMsg = "skipping a configured secret file"
+
+// SecretFiles is the set of root-relative paths under /input that hold a
+// password this app reads at start. The walks skip each one before they log,
+// stat, open or convert it: it is never input.
+type SecretFiles struct {
+	paths map[string]struct{}
+}
+
+// NewSecretFiles builds the set from root-relative paths.
+func NewSecretFiles(paths []string) SecretFiles {
+	set := SecretFiles{paths: make(map[string]struct{}, len(paths))}
+	for _, p := range paths {
+		set.paths[path.Clean(p)] = struct{}{}
+	}
+	return set
+}
+
+// Holds reports whether rel, cleaned, is a member.
+func (s SecretFiles) Holds(rel string) bool {
+	_, ok := s.paths[path.Clean(rel)]
+	return ok
+}

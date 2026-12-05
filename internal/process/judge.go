@@ -117,6 +117,9 @@ var errKindMismatch = errors.New("input path is not a regular file")
 // once. It assumes rel's parent is a real directory, as it is for every entry
 // the walk lists.
 func (s *source) leafFacts(rel string) entryFacts {
+	if s.secrets.Holds(rel) {
+		return entryFacts{shape: shapeMissing}
+	}
 	fi, err := s.root.Lstat(rel)
 	switch {
 	case err != nil:
@@ -131,6 +134,9 @@ func (s *source) leafFacts(rel string) entryFacts {
 // confined Stat answers ENOENT at the first missing component before it
 // evaluates any later one, and refuses a target that leaves the root.
 func (s *source) linkFacts(rel string) entryFacts {
+	if s.secrets.Holds(rel) {
+		return entryFacts{shape: shapeMissing}
+	}
 	fi, err := s.root.Stat(rel)
 	if err != nil {
 		return entryFacts{shape: shapeOfErr(err), err: err, linked: true}

@@ -190,6 +190,9 @@ const scanBudgetMsg = scanbudget.InputTreeTooLarge + "; stopping this scan witho
 // chooses once at startup: confined roots, input and output passwords, output
 // formats and layout, and the PKCS#12 encoder profile.
 type Options struct {
+	// SecretFiles are the password files under /input, which no walk reads or
+	// names.
+	SecretFiles   layout.SecretFiles
 	Encoder       convert.EncoderType
 	Lifecycle     outputpolicy.Lifecycle
 	Layout        outputpolicy.Layout
@@ -331,7 +334,7 @@ func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 	}
 	owners := s.ownersSnapshot()
 	sw := &scanWalk{
-		src:                &source{root: inHandle},
+		src:                &source{root: inHandle, secrets: s.opts.SecretFiles},
 		out:                out,
 		observations:       s.observations,
 		standing:           s.standing,
@@ -539,6 +542,11 @@ type scanWalk struct {
 func (sw *scanWalk) visit(ctx context.Context, rel string, d fs.DirEntry, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	// First, so neither the error arms nor the budget WARN below name it.
+	if sw.src.secrets.Holds(rel) {
+		slog.Debug(layout.SecretSkipMsg)
+		return nil
 	}
 	if err != nil {
 		sw.reach.withdraw(rel)

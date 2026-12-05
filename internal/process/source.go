@@ -5,12 +5,16 @@ import (
 	"os"
 
 	"github.com/cplieger/cert-converter/internal/convert"
+	"github.com/cplieger/cert-converter/internal/layout"
 	"github.com/cplieger/go/filesafe"
 )
 
 // source owns every read of the input tree.
 type source struct {
 	root *os.Root
+	// secrets are the password files under /input: every lookup answers them
+	// as missing without touching them, so no read or record reaches them.
+	secrets layout.SecretFiles
 }
 
 // readBounded opens rel within the input tree and reads it under

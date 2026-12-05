@@ -60,6 +60,35 @@ func TestLoad_empty_password_optout_warns_only_on_unrecognized_values(t *testing
 	}
 }
 
+func TestLoad_unrecognized_allow_empty_password_logs_no_value(t *testing.T) {
+	// A Compose file that fills PFX_ALLOW_EMPTY_PASSWORD from the password's
+	// secret by mistake must not put that secret in the log: the WARN names the
+	// setting and the accepted spellings, never the value it rejected.
+	const secret = "sentinel-optout-pfx-password"
+	t.Setenv("PFX_PASSWORD", secret)
+	t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", secret)
+
+	logs := capture.Default(t)
+
+	if _, err := Load(); err != nil {
+		t.Fatalf("Load() = %v, want nil", err)
+	}
+	if !logs.HasAttr("unrecognized PFX_ALLOW_EMPTY_PASSWORD", "expected", "true or false") {
+		t.Errorf("Load() logged %v, want the unrecognized opt-out WARN naming the accepted spellings", logs.Messages())
+	}
+	for _, r := range logs.Records() {
+		if strings.Contains(r.Message, secret) {
+			t.Errorf("Load() leaked the opt-out value in message %q", r.Message)
+		}
+		r.Attrs(func(a slog.Attr) bool {
+			if strings.Contains(a.Key, secret) || strings.Contains(a.Value.String(), secret) {
+				t.Errorf("Load() leaked the opt-out value in attr %s=%v on %q", a.Key, a.Value, r.Message)
+			}
+			return true
+		})
+	}
+}
+
 // TestParseFallbackInterval pins the derived cadence for every shape of
 // FALLBACK_SCAN_HOURS, and — alongside each value — the repair classification
 // Load turns into a diagnostic. The two travel together so a value can never
@@ -1434,8 +1463,41 @@ func TestLoad_blank_secret_file_error_names_the_file_variable(t *testing.T) {
 	if strings.Contains(err.Error(), path) {
 		t.Errorf("Load(blank password file) error = %q, names the secret file path %q", err, path)
 	}
-	if !strings.Contains(err.Error(), "write a non-blank secret to the file named by PFX_PASSWORD_FILE") {
+	if !strings.HasSuffix(err.Error(), ". "+emptyOutputFileRemedy) {
 		t.Errorf("Load(blank password file) error = %q, want remediation for the configured file channel", err)
+	}
+}
+
+// TestLoad_empty_password_remedy_names_the_channel_that_supplied_it pins that
+// a blank file is never answered with "set PFX_PASSWORD": the file wins, so
+// that advice changes nothing.
+func TestLoad_empty_password_remedy_names_the_channel_that_supplied_it(t *testing.T) {
+	for _, tc := range []struct{ name, file, content, remedy string }{
+		{"blank env", absent, "", emptyOutputEnvRemedy},
+		{"blank file", "pfx", "  \n", emptyOutputFileRemedy},
+		{"invisible-only file", "pfx", "\ufeff", emptyOutputFileRemedy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PFX_PASSWORD", "")
+			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
+			if tc.file != absent {
+				path := filepath.Join(t.TempDir(), tc.file)
+				if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PFX_PASSWORD_FILE", path)
+			} else {
+				unsetEnv(t, "PFX_PASSWORD_FILE")
+			}
+
+			_, err := Load()
+			if !errors.Is(err, errEmptyPassword) {
+				t.Fatalf("Load(%s) = %v, want errEmptyPassword", tc.name, err)
+			}
+			if !strings.HasSuffix(err.Error(), ". "+tc.remedy) {
+				t.Errorf("Load(%s) error = %q, want it to end with %q", tc.name, err, tc.remedy)
+			}
+		})
 	}
 }
 

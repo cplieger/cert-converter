@@ -313,6 +313,9 @@ func (w *flatRecheckWalk) visit(ctx context.Context, rel string, d fs.DirEntry, 
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
+	if w.src.secrets.Holds(rel) {
+		return nil
+	}
 	if err != nil {
 		if rel == "." {
 			return err
