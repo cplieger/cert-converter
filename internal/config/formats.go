@@ -117,11 +117,8 @@ type resolvedInputPassword struct {
 // the bundle MAC before parsing certificates and keys, so that secret is the
 // trust boundary around parser work the dependency cannot preflight itself.
 func resolveInputPassword() (resolvedInputPassword, error) {
-	warnBlankInputPasswordFilePointer()
-	secret, source, secretErr := envx.SecretWithSource("INPUT_PFX_PASSWORD")
+	secret, source, envSet, secretErr := envx.SecretWithSource("INPUT_PFX_PASSWORD")
 	password := secret.Reveal()
-	warnBothInputPasswordChannels(source)
-	_, envSet := os.LookupEnv("INPUT_PFX_PASSWORD")
 	configured := envSet || source == envx.SecretSourceFile
 	var blankSecretFile error
 	if secretErr != nil {
@@ -129,10 +126,8 @@ func resolveInputPassword() (resolvedInputPassword, error) {
 		switch {
 		case errors.As(secretErr, &missing):
 			password = ""
-			configured = envSet
 		case errors.Is(secretErr, envx.ErrBlankSecretFile):
 			password, blankSecretFile = "", secretErr
-			configured = true
 		default:
 			return resolvedInputPassword{}, secretErr
 		}
@@ -150,14 +145,18 @@ func resolveInputPassword() (resolvedInputPassword, error) {
 		}
 		return resolvedInputPassword{}, errEmptyInputPassword
 	}
+	// Below every refusal, so a file that stops startup never draws advice to
+	// remove the working INPUT_PFX_PASSWORD.
+	warnBothInputPasswordChannels(source)
 	if source == envx.SecretSourceFile {
 		slog.Info("input bundle password configured", "source", inputPasswordChannel(source))
 	}
 	return resolvedInputPassword{Value: masked.NewSecret(password), Ready: true}, nil
 }
 
-// warnBothInputPasswordChannels mirrors warnBothPasswordChannels for the input
-// channel pair.
+// warnBothInputPasswordChannels warns when a usable file won over a non-empty
+// INPUT_PFX_PASSWORD. The input pair has no blank opt-out, so a file that
+// reaches this point always holds a usable password.
 func warnBothInputPasswordChannels(source envx.SecretSource) {
 	if source != envx.SecretSourceFile || os.Getenv("INPUT_PFX_PASSWORD") == "" {
 		return
@@ -165,21 +164,6 @@ func warnBothInputPasswordChannels(source envx.SecretSource) {
 	slog.Warn("both INPUT_PFX_PASSWORD and INPUT_PFX_PASSWORD_FILE are set; the file wins and INPUT_PFX_PASSWORD is ignored",
 		"source", inputPasswordChannel(source),
 		"remediation", "remove INPUT_PFX_PASSWORD from the environment so there is one place to change the secret")
-}
-
-// warnBlankInputPasswordFilePointer mirrors warnBlankPasswordFilePointer for the
-// input channel.
-func warnBlankInputPasswordFilePointer() {
-	if !envx.IsBlankSecretFilePath("INPUT_PFX_PASSWORD") {
-		return
-	}
-	outcome := "the input bundle password is taken from INPUT_PFX_PASSWORD instead"
-	if os.Getenv("INPUT_PFX_PASSWORD_FILE") != "" {
-		outcome = "the whitespace value is treated as a filename instead of falling back to INPUT_PFX_PASSWORD"
-	}
-	slog.Warn("INPUT_PFX_PASSWORD_FILE is set but blank; "+outcome,
-		"remediation", "unset INPUT_PFX_PASSWORD_FILE to configure the secret through INPUT_PFX_PASSWORD, "+
-			"or point it at the mounted secret file")
 }
 
 // inputPasswordChannel names the variable an operator must edit to change the

@@ -201,12 +201,6 @@ func runWithMetricsAddr(t *testing.T, addr string) (code int, out string) {
 	t.Setenv("LOG_LEVEL", "info")
 	t.Setenv("PFX_PASSWORD", "test-password")
 	t.Setenv("METRICS_LISTEN_ADDR", addr)
-	for _, key := range []string{"PFX_PASSWORD_FILE", "PFX_ALLOW_EMPTY_PASSWORD"} {
-		t.Setenv(key, "")
-		if err := os.Unsetenv(key); err != nil {
-			t.Fatal(err)
-		}
-	}
 	capture.SwapDefault(t, slog.New(slog.DiscardHandler))
 	prevArgs, prevVolumes := os.Args, requiredVolumes
 	os.Args = []string{"cert-watcher", watchSubcommand}
