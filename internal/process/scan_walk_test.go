@@ -33,7 +33,7 @@ func TestScanWalkVisit_classifies_walk_errors(t *testing.T) {
 
 	t.Run("an error at the root aborts the walk", func(t *testing.T) {
 		t.Parallel()
-		sw := &scanWalk{seen: make(map[string]struct{})}
+		sw := &scanWalk{src: &source{}, seen: make(map[string]struct{})}
 		if got := sw.visit(t.Context(), ".", nil, sentinel); !errors.Is(got, sentinel) {
 			t.Errorf("visit(\".\", err) = %v, want the walk error so the scan aborts", got)
 		}
@@ -44,7 +44,7 @@ func TestScanWalkVisit_classifies_walk_errors(t *testing.T) {
 
 	t.Run("an error below the root is counted and skipped", func(t *testing.T) {
 		t.Parallel()
-		sw := &scanWalk{seen: make(map[string]struct{})}
+		sw := &scanWalk{src: &source{}, seen: make(map[string]struct{})}
 		if got := sw.visit(t.Context(), "locked/tls.crt", nil, sentinel); got != nil {
 			t.Errorf("visit(\"locked/tls.crt\", err) = %v, want nil so the walk continues", got)
 		}
@@ -59,7 +59,7 @@ func TestScanWalkVisit_classifies_walk_errors(t *testing.T) {
 
 	t.Run("an ENOENT below the root is the renewal race, not an unreadable path", func(t *testing.T) {
 		t.Parallel()
-		sw := &scanWalk{seen: make(map[string]struct{})}
+		sw := &scanWalk{src: &source{}, seen: make(map[string]struct{})}
 		if got := sw.visit(t.Context(), "renewing", nil, fs.ErrNotExist); got != nil {
 			t.Errorf("visit(sub-path, ENOENT) = %v, want nil so the walk continues", got)
 		}

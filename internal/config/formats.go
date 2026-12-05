@@ -46,7 +46,16 @@ func resolveLayout(lifecycle outputpolicy.Lifecycle) (outputpolicy.Layout, bool,
 
 // errEmptyInputPassword reports an explicitly configured blank input-bundle
 // password without the opt-in that acknowledges empty-password PFX decoding.
-var errEmptyInputPassword = errors.New("the configured input PFX password is empty or blank. Set INPUT_PFX_PASSWORD or write a non-blank secret to INPUT_PFX_PASSWORD_FILE")
+// Each return site appends the remedy for the channel that supplied the value.
+var errEmptyInputPassword = errors.New("the configured input PFX password is empty or blank")
+
+// The remedies for errEmptyInputPassword: a configured file wins over
+// INPUT_PFX_PASSWORD, so setting INPUT_PFX_PASSWORD alone cannot fix a blank file.
+const (
+	emptyInputFileRemedy = "Write a password into the file INPUT_PFX_PASSWORD_FILE names, " +
+		"or unset INPUT_PFX_PASSWORD_FILE and set INPUT_PFX_PASSWORD"
+	emptyInputEnvRemedy = "Set INPUT_PFX_PASSWORD to a password, or unset it to turn PFX input off"
+)
 
 // resolveExcludePaths reads INPUT_EXCLUDE_PATHS: a comma-separated list of
 // root-relative paths under /input the operator has declared are not this app's
@@ -83,11 +92,7 @@ func resolveExcludePaths(lifecycle outputpolicy.Lifecycle) (layout.ExcludeSet, o
 			lifecycle = outputpolicy.LifecycleWarn
 		}
 	}
-	set := layout.NewExcludeSet(accepted)
-	if !set.Empty() {
-		slog.Info("excluding input paths from conversion", "paths", strings.Join(set.Paths(), ","))
-	}
-	return set, lifecycle
+	return layout.NewExcludeSet(accepted), lifecycle
 }
 
 // validExcludePath reports whether one entry is a usable root-relative path.
@@ -107,8 +112,9 @@ func validExcludePath(entry string) bool {
 }
 
 type resolvedInputPassword struct {
-	Value masked.Secret
-	Ready bool
+	Value    masked.Secret
+	FilePath string
+	Ready    bool
 }
 
 // resolveInputPassword resolves the password used to DECODE PKCS#12 input
@@ -140,10 +146,13 @@ func resolveInputPassword() (resolvedInputPassword, error) {
 		if !configured {
 			return resolvedInputPassword{}, nil
 		}
-		if blankSecretFile != nil {
-			return resolvedInputPassword{}, fmt.Errorf("%w: %w", errEmptyInputPassword, blankSecretFile)
+		switch {
+		case blankSecretFile != nil:
+			return resolvedInputPassword{}, fmt.Errorf("%w: %w. %s", errEmptyInputPassword, blankSecretFile, emptyInputFileRemedy)
+		case source == envx.SecretSourceFile:
+			return resolvedInputPassword{}, fmt.Errorf("%w. %s", errEmptyInputPassword, emptyInputFileRemedy)
 		}
-		return resolvedInputPassword{}, errEmptyInputPassword
+		return resolvedInputPassword{}, fmt.Errorf("%w. %s", errEmptyInputPassword, emptyInputEnvRemedy)
 	}
 	// Below every refusal, so a file that stops startup never draws advice to
 	// remove the working INPUT_PFX_PASSWORD.
@@ -151,7 +160,11 @@ func resolveInputPassword() (resolvedInputPassword, error) {
 	if source == envx.SecretSourceFile {
 		slog.Info("input bundle password configured", "source", inputPasswordChannel(source))
 	}
-	return resolvedInputPassword{Value: masked.NewSecret(password), Ready: true}, nil
+	return resolvedInputPassword{
+		Value:    masked.NewSecret(password),
+		Ready:    true,
+		FilePath: secretFilePath("INPUT_PFX_PASSWORD", source),
+	}, nil
 }
 
 // warnBothInputPasswordChannels warns when a usable file won over a non-empty

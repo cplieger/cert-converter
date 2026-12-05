@@ -40,7 +40,7 @@ func captureLogs(t *testing.T) *capture.Recorder {
 func TestWalkLogPolicy_per_path_lines_are_debug_only(t *testing.T) {
 	t.Run("input walk unreadable sub-path", func(t *testing.T) {
 		logs := captureLogs(t)
-		sw := &scanWalk{seen: map[string]struct{}{}}
+		sw := &scanWalk{src: &source{}, seen: map[string]struct{}{}}
 
 		if err := sw.visit(t.Context(), "locked", nil, errors.New("permission denied")); err != nil {
 			t.Fatalf("visit(unreadable sub-path) = %v, want nil so the rest of the tree is still walked", err)

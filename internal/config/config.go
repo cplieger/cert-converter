@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -80,12 +81,15 @@ type Config struct {
 	MetricsListenAddr string
 	// AllowedHosts are ALLOWED_HOSTS' entries for the ops listener; none
 	// serves every Host.
-	AllowedHosts   []string
-	InputPassword  masked.Secret
-	EncoderName    convert.EncoderType
-	Lifecycle      outputpolicy.Lifecycle
-	Layout         outputpolicy.Layout
-	PasswordStatus passwordStatus
+	AllowedHosts []string
+	// SecretFilePaths are the paths of the files that supplied PFX_PASSWORD and
+	// INPUT_PFX_PASSWORD, which the composition root has the walks skip.
+	SecretFilePaths []string
+	InputPassword   masked.Secret
+	EncoderName     convert.EncoderType
+	Lifecycle       outputpolicy.Lifecycle
+	Layout          outputpolicy.Layout
+	PasswordStatus  passwordStatus
 	// Exclude names the input paths the operator declared are not this app's to
 	// convert. Excluded sources are enumerated and never converted, and their
 	// earlier artifacts are orphan candidates.
@@ -160,6 +164,7 @@ func Load() (Config, error) {
 		Password:           pw.Value,
 		InputPassword:      inputPassword.Value,
 		InputPasswordReady: inputPassword.Ready,
+		SecretFilePaths:    slices.DeleteFunc([]string{pw.FilePath, inputPassword.FilePath}, func(p string) bool { return p == "" }),
 		EncoderName:        encName,
 		Lifecycle:          lifecycle,
 		Formats:            formats,

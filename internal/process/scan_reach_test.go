@@ -949,7 +949,7 @@ func TestScanWalkVisit_withdraws_a_directory_whose_listing_failed(t *testing.T) 
 		t.Fatal(err)
 	}
 	entry := fs.FileInfoToDirEntry(info)
-	sw := &scanWalk{budget: scanbudget.NewCounter(0)}
+	sw := &scanWalk{src: &source{}, budget: scanbudget.NewCounter(0)}
 	for _, step := range []struct {
 		rel string
 		err error

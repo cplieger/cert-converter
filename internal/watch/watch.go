@@ -94,6 +94,9 @@ type Watcher struct {
 	// lookup rather than a scan of fsnotify's own list (see watchSetHas).
 	watched map[string]struct{}
 
+	// secrets are the password files under root, which the watcher never names.
+	secrets layout.SecretFiles
+
 	root     string
 	debounce time.Duration
 	fallback time.Duration
@@ -129,6 +132,18 @@ func WithMaxEntries(n int) Option {
 // nothing. A file event can bring a scan sooner than the reported time.
 func WithNextScan(report func(next time.Time)) Option {
 	return func(w *Watcher) { w.nextScan = report }
+}
+
+// WithSecretFiles names the password files under the root, by root-relative
+// path. Their events neither log a path nor start a scan.
+func WithSecretFiles(secrets layout.SecretFiles) Option {
+	return func(w *Watcher) { w.secrets = secrets }
+}
+
+// isSecret reports whether name, a path under root, is a secret file.
+func (w *Watcher) isSecret(name string) bool {
+	rel, err := filepath.Rel(w.root, name)
+	return err == nil && w.secrets.Holds(rel)
 }
 
 func (w *Watcher) reportNextScan(next time.Time) {
@@ -626,6 +641,11 @@ func (w *Watcher) pruneWatches(watcher *fsnotify.Watcher, desired map[string]str
 // handleFsEvent keeps directory watches current and reports whether an event
 // warrants a rescan.
 func (w *Watcher) handleFsEvent(ctx context.Context, watcher *fsnotify.Watcher, st *watchState, event fsnotify.Event) bool {
+	// A secret file is no input, so its rotation needs no rescan.
+	if w.isSecret(event.Name) {
+		slog.Debug(layout.SecretSkipMsg)
+		return false
+	}
 	if slog.Default().Enabled(ctx, slog.LevelDebug) {
 		slog.Debug("fs event", "op", event.Op.String(), "path", logtext.Path(event.Name))
 	}

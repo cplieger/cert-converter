@@ -323,6 +323,39 @@ func TestLoad_refusesBlankInputPasswordFile(t *testing.T) {
 	}
 }
 
+// TestLoad_empty_input_password_remedy_names_the_channel_that_supplied_it pins
+// that a blank input file is never answered with "set INPUT_PFX_PASSWORD": the
+// file wins, so that advice changes nothing.
+func TestLoad_empty_input_password_remedy_names_the_channel_that_supplied_it(t *testing.T) {
+	for _, tc := range []struct{ name, file, content, remedy string }{
+		{"blank env", "", "", emptyInputEnvRemedy},
+		{"blank file", "input-password", "\n", emptyInputFileRemedy},
+		{"invisible-only file", "input-password", "\ufeff", emptyInputFileRemedy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateFormatConfig(t)
+			t.Setenv("INPUT_PFX_PASSWORD", "")
+			if tc.file != "" {
+				path := filepath.Join(t.TempDir(), tc.file)
+				if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("INPUT_PFX_PASSWORD_FILE", path)
+			} else {
+				unsetEnv(t, "INPUT_PFX_PASSWORD_FILE")
+			}
+
+			_, err := Load()
+			if !errors.Is(err, errEmptyInputPassword) {
+				t.Fatalf("Load(%s) = %v, want errEmptyInputPassword", tc.name, err)
+			}
+			if !strings.HasSuffix(err.Error(), ". "+tc.remedy) {
+				t.Errorf("Load(%s) error = %q, want it to end with %q", tc.name, err, tc.remedy)
+			}
+		})
+	}
+}
+
 // TestLoad_refusesInvisibleOnlyInputPasswordFile pins that a mounted input secret
 // holding only a byte-order mark is refused rather than read as "no password
 // configured": envx does not call it blank, so only the file channel's own
