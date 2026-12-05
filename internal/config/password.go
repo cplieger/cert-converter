@@ -62,14 +62,8 @@ type resolvedPassword struct {
 // applies both startup refusals.
 func resolvePassword() (resolvedPassword, error) {
 	var blankSecretFile error
-	// An EMPTY PFX_PASSWORD_FILE is not the file channel at all, so neither
-	// warnBothPasswordChannels nor envx's own error can report it.
-	warnBlankPasswordFilePointer()
-	secret, source, secretErr := envx.SecretWithSource("PFX_PASSWORD")
+	secret, source, _, secretErr := envx.SecretWithSource("PFX_PASSWORD")
 	password := secret.Reveal()
-	// Every startup refusal below names PFX_PASSWORD; this line says the file wins
-	// when both channels are set, or the refusal points at the ignored variable.
-	warnBothPasswordChannels(source)
 	channel := passwordChannel(source)
 	if secretErr != nil {
 		var missing *envx.MissingError
@@ -105,6 +99,9 @@ func resolvePassword() (resolvedPassword, error) {
 		}
 		return resolvedPassword{}, errEmptyPassword
 	}
+	// Below every refusal, so a file that stops startup never draws advice to
+	// remove the working PFX_PASSWORD.
+	warnBothPasswordChannels(source, status)
 	logPasswordDelivery(source, password, status, blankSecretFile != nil)
 	return resolvedPassword{
 		Value:     masked.NewSecret(password),
@@ -174,32 +171,23 @@ func checkPasswordEncodable(password string) error {
 	return nil
 }
 
-// warnBothPasswordChannels warns when the operator supplied the PFX password through
-// BOTH channels, because only one of them takes effect.
-func warnBothPasswordChannels(source envx.SecretSource) {
+// warnBothPasswordChannels warns when a file that was read won over a non-blank
+// PFX_PASSWORD, because only one of them takes effect. status classifies the
+// file's value: a blank one let through by the opt-out means the operator's
+// password was discarded, so the remedy is the file, not PFX_PASSWORD.
+func warnBothPasswordChannels(source envx.SecretSource, status passwordStatus) {
 	if source != envx.SecretSourceFile || classifyPassword(os.Getenv("PFX_PASSWORD")) != passwordConfigured {
 		return
 	}
+	remediation := "remove PFX_PASSWORD from the environment so there is one place to change the secret"
+	if status != passwordConfigured {
+		// The ignored PFX_PASSWORD was never checked for PKCS#12, so the advice
+		// to switch to it carries that condition.
+		remediation = "write a usable password to the file PFX_PASSWORD_FILE names, or set a PKCS#12-encodable PFX_PASSWORD and unset PFX_PASSWORD_FILE"
+	}
 	slog.Warn("both PFX_PASSWORD and PFX_PASSWORD_FILE are set; the file wins and PFX_PASSWORD is ignored",
 		"source", passwordChannel(source),
-		"remediation", "remove PFX_PASSWORD from the environment so there is one place to change the secret")
-}
-
-// warnBlankPasswordFilePointer warns when PFX_PASSWORD_FILE is present but blank (empty
-// or whitespace-only), so it names no usable secret file.
-func warnBlankPasswordFilePointer() {
-	if !envx.IsBlankSecretFilePath("PFX_PASSWORD") {
-		return
-	}
-	outcome := "the PFX password is taken from PFX_PASSWORD instead"
-	if os.Getenv("PFX_PASSWORD_FILE") != "" {
-		// A whitespace-only pointer is non-empty to envx, so it IS the file
-		// channel and is used verbatim as a filename rather than falling back.
-		outcome = "the whitespace value is treated as a filename instead of falling back to PFX_PASSWORD"
-	}
-	slog.Warn("PFX_PASSWORD_FILE is set but blank; "+outcome,
-		"remediation", "unset PFX_PASSWORD_FILE to configure the secret through PFX_PASSWORD, "+
-			"or point it at the mounted secret file (a compose ${PFX_PASSWORD_FILE:-} whose source variable is undefined is the usual cause)")
+		"remediation", remediation)
 }
 
 // passwordChannel names the environment variable an operator must edit to change the

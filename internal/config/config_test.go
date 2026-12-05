@@ -2,12 +2,15 @@ package config
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
 	"github.com/cplieger/cert-converter/internal/scanbudget"
 	"github.com/cplieger/cert-converter/internal/scancadence"
+	"github.com/cplieger/go/envx/v2"
 	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/go/textsafe"
 )
@@ -38,7 +42,6 @@ func TestLoad_empty_password_optout_warns_only_on_unrecognized_values(t *testing
 		{"on warns", "on", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolatePasswordFile(t)
 			t.Setenv("PFX_PASSWORD", "pw")
 			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", tc.optout)
 
@@ -244,7 +247,6 @@ func TestLoad_warns_when_the_fallback_value_is_repaired(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolatePasswordFile(t)
 			t.Setenv("PFX_PASSWORD", "pw")
 			t.Setenv("FALLBACK_SCAN_HOURS", tc.raw)
 
@@ -281,7 +283,6 @@ func TestLoad_warns_when_the_fallback_value_is_repaired(t *testing.T) {
 func TestLoad_does_not_repair_a_usable_fallback_value(t *testing.T) {
 	for _, raw := range []string{"", "   ", "12", "1", "87600", "  12", "0", "false"} {
 		t.Run(raw, func(t *testing.T) {
-			isolatePasswordFile(t)
 			t.Setenv("PFX_PASSWORD", "pw")
 			t.Setenv("FALLBACK_SCAN_HOURS", raw)
 
@@ -360,7 +361,6 @@ func messageIndex(t *testing.T, logs *capture.Recorder, sub string) int {
 // reshuffle every startup log with the suite still green. Serial: it swaps
 // slog.Default().
 func TestLoad_emits_the_password_strength_warning_last(t *testing.T) {
-	isolatePasswordFile(t)
 	t.Setenv("PFX_PASSWORD", "")
 	t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "true")
 	t.Setenv("OUTPUT_LIFECYCLE", "delete")
@@ -386,96 +386,68 @@ func TestLoad_emits_the_password_strength_warning_last(t *testing.T) {
 	}
 }
 
-// isolatePasswordFile clears PFX_PASSWORD_FILE so an ambient value inherited
-// from the host cannot take precedence over the PFX_PASSWORD the test sets:
-// envx.Secret prefers the <KEY>_FILE indirection whenever it is non-empty.
-func isolatePasswordFile(t *testing.T) {
+// blankPathCells are the PFX_ALLOW_EMPTY_PASSWORD and KEY states a blank
+// KEY_FILE path is refused under: the opt-out unset, false and true, each with
+// KEY absent, present-empty and populated. absent marks an unset variable.
+var blankPathCells = func() (cells []struct{ optout, env string }) {
+	for _, optout := range []string{absent, "false", "true"} {
+		for _, env := range []string{absent, "", "a-real-password"} {
+			cells = append(cells, struct{ optout, env string }{optout, env})
+		}
+	}
+	return cells
+}()
+
+// absent is the blankPathCells marker for a variable left unset.
+const absent = "<unset>"
+
+// setUnlessAbsent sets key to value, or leaves it unset when value is absent.
+func setUnlessAbsent(t *testing.T, key, value string) {
 	t.Helper()
-	t.Setenv("PFX_PASSWORD_FILE", "")
+	if value != absent {
+		t.Setenv(key, value)
+	}
 }
 
-// TestLoad_warns_only_for_a_blank_PFX_PASSWORD_FILE_pointer pins both halves of
-// warnBlankPasswordFilePointer's guard. A pointer that expands to nothing inverts the
-// file-wins rule silently, so the WARN must fire; an UNSET pointer is the normal
-// deployment, so it must stay silent, and losing that set-vs-unset distinction (which
-// envx.IsBlankSecretFilePath owns) would warn every correctly configured operator that
-// their secret pointer is broken. Serial: it swaps slog.Default().
-func TestLoad_warns_only_for_a_blank_PFX_PASSWORD_FILE_pointer(t *testing.T) {
-	const blankPointer = "PFX_PASSWORD_FILE is set but blank"
-	for _, tc := range []struct {
-		name     string
-		set      bool
-		wantWarn bool
-	}{
-		{"set but empty warns", true, true},
-		{"unset is silent", false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.set {
-				t.Setenv("PFX_PASSWORD_FILE", "")
-			} else {
-				// t.Setenv cannot unset, so restore by hand.
-				prev, had := os.LookupEnv("PFX_PASSWORD_FILE")
-				if err := os.Unsetenv("PFX_PASSWORD_FILE"); err != nil {
-					t.Fatal(err)
+// A PFX_PASSWORD_FILE that is set but empty or only whitespace names no file,
+// so Load refuses it with an error naming the variable, whatever PFX_PASSWORD
+// and PFX_ALLOW_EMPTY_PASSWORD hold. Falling back to PFX_PASSWORD would invert
+// the file-wins rule silently, and the opt-out covers a blank password, never a
+// blank path.
+func TestLoad_refuses_a_blank_PFX_PASSWORD_FILE(t *testing.T) {
+	for _, path := range []string{"", " \t "} {
+		for _, cell := range blankPathCells {
+			t.Run(fmt.Sprintf("path %q, PFX_ALLOW_EMPTY_PASSWORD %q, PFX_PASSWORD %q", path, cell.optout, cell.env), func(t *testing.T) {
+				t.Setenv("PFX_PASSWORD_FILE", path)
+				setUnlessAbsent(t, "PFX_PASSWORD", cell.env)
+				setUnlessAbsent(t, "PFX_ALLOW_EMPTY_PASSWORD", cell.optout)
+
+				logs := capture.Default(t)
+
+				_, err := Load()
+				if !errors.Is(err, envx.ErrBlankSecretFilePath) || !strings.Contains(err.Error(), "secret PFX_PASSWORD from PFX_PASSWORD_FILE") {
+					t.Errorf("Load() = %v, want envx.ErrBlankSecretFilePath naming PFX_PASSWORD and PFX_PASSWORD_FILE", err)
 				}
-				t.Cleanup(func() {
-					if had {
-						if err := os.Setenv("PFX_PASSWORD_FILE", prev); err != nil {
-							t.Error(err)
-						}
-					}
-				})
-			}
-			t.Setenv("PFX_PASSWORD", "a-real-password")
-
-			logs := capture.Default(t)
-
-			if _, err := Load(); err != nil {
-				t.Fatalf("Load() = %v, want nil", err)
-			}
-
-			got := logs.CountLevel(slog.LevelWarn, blankPointer)
-			want := 0
-			if tc.wantWarn {
-				want = 1
-			}
-			if got != want {
-				t.Errorf("Load() logged %d %q WARN records, want %d: the WARN reports a pointer that expands to nothing and must stay silent when PFX_PASSWORD_FILE is unset (logs %v)",
-					got, blankPointer, want, logs.Messages())
-			}
-		})
+				// No file won, so the both-channels WARN would tell the operator to
+				// delete the one working password.
+				if logs.Contains("both PFX_PASSWORD and PFX_PASSWORD_FILE are set") {
+					t.Errorf("Load() warned that the file wins over PFX_PASSWORD for a blank path; logs %v", logs.Messages())
+				}
+				rejectBlankPointerFallbackWarn(t, logs, "PFX_PASSWORD_FILE")
+			})
+		}
 	}
 }
 
-// TestLoad_blank_password_file_pointer_reports_whitespace_outcome pins the second
-// arm of that WARN's message, which the test above does not reach: a WHITESPACE-only
-// pointer is non-empty to envx, so it IS the selected channel and PFX_PASSWORD is
-// never consulted. Reporting the empty-pointer outcome here would tell an operator
-// the env password was used when it was not. The message names that channel choice
-// rather than predicting the open: whether a file whose name is whitespace exists is
-// the filesystem's business, and only the channel selection is certain.
-// Serial: it swaps slog.Default().
-func TestLoad_blank_password_file_pointer_reports_whitespace_outcome(t *testing.T) {
-	t.Setenv("PFX_PASSWORD_FILE", " \t ")
-	t.Setenv("PFX_PASSWORD", "a-real-password")
-	// An empty working directory, so the "opening it fails" assertion below cannot
-	// depend on whether the package directory happens to hold a whitespace-named file.
-	t.Chdir(t.TempDir())
-
-	logs := capture.Default(t)
-
-	if _, err := Load(); err == nil {
-		t.Fatal("Load() = nil error, want the whitespace-only file pointer to fail when envx opens it")
-	}
-
-	const msg = "PFX_PASSWORD_FILE is set but blank"
-	if n := logs.CountLevel(slog.LevelWarn, msg); n != 1 {
-		t.Errorf("Load() logged %d %q WARN records, want 1 (logs %v)", n, msg, logs.Messages())
-	}
-	const outcome = "the whitespace value is treated as a filename instead of falling back to PFX_PASSWORD"
-	if !logs.Contains(outcome) {
-		t.Errorf("Load() WARN does not report %q (logs %v)", outcome, logs.Messages())
+// rejectBlankPointerFallbackWarn fails the test when logs hold a WARN claiming a
+// blank fileKey falls back to the direct variable or is opened as a filename;
+// envx refuses a blank path.
+func rejectBlankPointerFallbackWarn(t *testing.T, logs *capture.Recorder, fileKey string) {
+	t.Helper()
+	for _, old := range []string{fileKey + " is set but blank", "password is taken from", "treated as a filename"} {
+		if logs.Contains(old) {
+			t.Errorf("Load() logged the obsolete blank-path fallback WARN (%q) for %s; logs %v", old, fileKey, logs.Messages())
+		}
 	}
 }
 
@@ -489,7 +461,6 @@ func TestLoad_blank_password_file_pointer_reports_whitespace_outcome(t *testing.
 func TestLoad_blank_password_reports_only_the_strength_warning(t *testing.T) {
 	for _, password := range []string{" ", "\t\n ", "\u00a0"} {
 		t.Run(strconv.Quote(password), func(t *testing.T) {
-			isolatePasswordFile(t)
 			t.Setenv("PFX_PASSWORD", password)
 			// A blank password only gets past the guard with the opt-out set.
 			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "true")
@@ -548,7 +519,6 @@ func TestLoad_warns_when_the_fallback_rescan_is_disabled(t *testing.T) {
 		{"explicit interval is silent", "12", 12 * time.Hour, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolatePasswordFile(t)
 			t.Setenv("PFX_PASSWORD", "pw")
 			t.Setenv("FALLBACK_SCAN_HOURS", tc.raw)
 
@@ -687,18 +657,20 @@ func TestLoad_unreadable_password_file_fails_loudly(t *testing.T) {
 			// Serial: capture.Default swaps slog.Default().
 			logs := capture.Default(t)
 
-			if _, err := Load(); err == nil {
+			_, err := Load()
+			if err == nil {
 				t.Fatal("Load() = nil error, want a startup failure for an unusable PFX_PASSWORD_FILE")
 			} else if errors.Is(err, errEmptyPassword) {
 				t.Errorf("Load() = %v, want the underlying secret-file error, not errEmptyPassword", err)
 			}
-			// The refusal quotes envx's message, which names PFX_PASSWORD — the
-			// variable the file-wins rule ignores. The conflict WARN is the only
-			// record that redirects the operator to PFX_PASSWORD_FILE, so it must be
-			// emitted before this gate returns, not from logPasswordDelivery.
+			// The refusal names PFX_PASSWORD_FILE itself. No file won, so the
+			// conflict WARN, whose remedy is deleting PFX_PASSWORD, must stay silent.
+			if !strings.Contains(err.Error(), "from PFX_PASSWORD_FILE") {
+				t.Errorf("Load() = %v, want the refusal to name PFX_PASSWORD_FILE", err)
+			}
 			const conflict = "both PFX_PASSWORD and PFX_PASSWORD_FILE are set"
-			if n := logs.CountLevel(slog.LevelWarn, conflict); n != 1 {
-				t.Errorf("Load(unusable file, PFX_PASSWORD set) logged %d WARN records matching %q, want exactly 1 (logs %v)",
+			if n := logs.CountLevel(slog.LevelWarn, conflict); n != 0 {
+				t.Errorf("Load(unusable file, PFX_PASSWORD set) logged %d WARN records matching %q, want none (logs %v)",
 					n, conflict, logs.Messages())
 			}
 		})
@@ -721,7 +693,6 @@ func TestLoad_empty_password_optout_requires_literal_true(t *testing.T) {
 		{"on does not allow", "on", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolatePasswordFile(t)
 			t.Setenv("PFX_PASSWORD", "")
 			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", tc.optout)
 
@@ -813,7 +784,6 @@ func TestLoad_password_status_agrees_with_its_warning(t *testing.T) {
 		{"padded value is configured", "  s3cret  ", passwordConfigured, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolatePasswordFile(t)
 			t.Setenv("PFX_PASSWORD", tc.password)
 			// A blank password only reaches the warning with the opt-out set;
 			// without it Load refuses to start (errEmptyPassword).
@@ -948,7 +918,6 @@ func TestLoad_env_password_logs_no_secret_source(t *testing.T) {
 		secret       = "sentinel-env-pfx-password"
 		secretSource = "PFX_PASSWORD_FILE"
 	)
-	t.Setenv(secretSource, "")
 	t.Setenv("PFX_PASSWORD", secret)
 	t.Setenv("PFX_ENCODER", "")
 
@@ -971,20 +940,20 @@ func TestLoad_env_password_logs_no_secret_source(t *testing.T) {
 	// captured record end to end to keep that strictly stronger guard on the
 	// password VALUE: the sibling PFX_PASSWORD_FILE test guards its secret value,
 	// and a future diagnostic that logged the env-sourced password would otherwise
-	// keep this test green.
-	//
-	// The channel NAME is deliberately not guarded here: this test sets
-	// PFX_PASSWORD_FILE to the empty string, which is the blank-pointer shape
-	// warnBlankPasswordFilePointer exists to report, so a record naming the
-	// variable is correct. The "PFX password configured" count above is what pins
-	// the absence of a secret-source delivery record.
+	// keep this test green. With PFX_PASSWORD_FILE unset, no record names it either.
 	for _, r := range logs.Records() {
+		if strings.Contains(r.Message, secretSource) {
+			t.Errorf("Load() named the unset %s in message %q", secretSource, r.Message)
+		}
 		if strings.Contains(r.Message, secret) {
 			t.Errorf("Load() leaked the environment-sourced PFX password in message %q", r.Message)
 		}
 		r.Attrs(func(a slog.Attr) bool {
 			if strings.Contains(a.Key, secret) || strings.Contains(a.Value.String(), secret) {
 				t.Errorf("Load() leaked the environment-sourced PFX password in attr %s=%v on %q", a.Key, a.Value, r.Message)
+			}
+			if strings.Contains(a.Key, secretSource) || strings.Contains(a.Value.String(), secretSource) {
+				t.Errorf("Load() named the unset %s in attr %s=%v on %q", secretSource, a.Key, a.Value, r.Message)
 			}
 			return true
 		})
@@ -1007,7 +976,6 @@ func TestLoad_unknown_encoder_warns_and_falls_back_to_modern2023(t *testing.T) {
 		{"recognized legacy is silent", "legacy", convert.EncNameLegacyDES, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolatePasswordFile(t)
 			t.Setenv("PFX_PASSWORD", "pw")
 			t.Setenv("PFX_ENCODER", tc.raw)
 
@@ -1075,7 +1043,6 @@ func TestLoad_warns_when_a_legacy_encoder_profile_is_selected(t *testing.T) {
 		{"an unknown value falls back to modern2023 and is silent here", "modern2029", false, convert.EncNameModern2023, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolatePasswordFile(t)
 			t.Setenv("PFX_PASSWORD", "pw")
 			t.Setenv("PFX_ENCODER", tc.raw)
 
@@ -1228,7 +1195,6 @@ func TestLoad_rejects_a_whitespace_only_password(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PFX_PASSWORD", tc.password)
 			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", tc.allowEmpty)
-			t.Setenv("PFX_PASSWORD_FILE", "")
 
 			_, err := Load()
 			if tc.wantErr {
@@ -1249,7 +1215,6 @@ func TestLoad_rejects_a_whitespace_only_password(t *testing.T) {
 func TestLoad_refuses_an_unencodable_password(t *testing.T) {
 	t.Setenv("PFX_PASSWORD", "pw-\U0001F600")
 	t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
-	t.Setenv("PFX_PASSWORD_FILE", "")
 
 	_, err := Load()
 	if !errors.Is(err, errUnencodablePassword) {
@@ -1290,9 +1255,7 @@ func TestLoad_refuses_a_supplementary_variation_selector_as_unencodable(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", tc.allowEmpty)
 			t.Setenv("PFX_PASSWORD", tc.envValue)
-			if tc.fileBody == "" {
-				t.Setenv("PFX_PASSWORD_FILE", "")
-			} else {
+			if tc.fileBody != "" {
 				path := filepath.Join(t.TempDir(), "pfx-password")
 				if err := os.WriteFile(path, []byte(tc.fileBody), 0o600); err != nil {
 					t.Fatalf("write secret file: %v", err)
@@ -1319,7 +1282,6 @@ func TestLoad_refuses_a_supplementary_variation_selector_as_unencodable(t *testi
 func TestLoad_still_routes_an_encodable_blank_through_the_optout(t *testing.T) {
 	const bomOnly = "\ufeff"
 
-	t.Setenv("PFX_PASSWORD_FILE", "")
 	t.Setenv("PFX_PASSWORD", bomOnly)
 
 	t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
@@ -1445,12 +1407,12 @@ func TestLoad_blank_secret_file_obeys_the_same_optout(t *testing.T) {
 	})
 }
 
-// TestLoad_blank_secret_file_error_names_configured_path pins the startup
-// diagnostic: a blank secret file must fail as errEmptyPassword AND name the
-// configured path, which is the only way an operator can tell which mounted
-// secret to repair. Classifying the error alone stays green if Load stops
-// wrapping envx's path-bearing ErrBlankSecretFile.
-func TestLoad_blank_secret_file_error_names_configured_path(t *testing.T) {
+// TestLoad_blank_secret_file_error_names_the_file_variable pins the startup
+// diagnostic: a blank secret file must fail as errEmptyPassword AND name
+// PFX_PASSWORD_FILE, which tells an operator which mounted secret to repair,
+// and never the path. Classifying the error alone stays green if Load stops wrapping envx's
+// ErrBlankSecretFile.
+func TestLoad_blank_secret_file_error_names_the_file_variable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "blank-pfx-password")
 	if err := os.WriteFile(path, []byte("  \n\t"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1463,8 +1425,14 @@ func TestLoad_blank_secret_file_error_names_configured_path(t *testing.T) {
 	if !errors.Is(err, errEmptyPassword) {
 		t.Fatalf("Load(blank password file) = %v, want errEmptyPassword", err)
 	}
-	if !strings.Contains(err.Error(), path) {
-		t.Errorf("Load(blank password file) error = %q, want configured path %q", err, path)
+	if !errors.Is(err, envx.ErrBlankSecretFile) {
+		t.Errorf("Load(blank password file) = %v, want errors.Is(..., envx.ErrBlankSecretFile)", err)
+	}
+	if !strings.Contains(err.Error(), "from PFX_PASSWORD_FILE") {
+		t.Errorf("Load(blank password file) error = %q, want it to name PFX_PASSWORD_FILE", err)
+	}
+	if strings.Contains(err.Error(), path) {
+		t.Errorf("Load(blank password file) error = %q, names the secret file path %q", err, path)
 	}
 	if !strings.Contains(err.Error(), "write a non-blank secret to the file named by PFX_PASSWORD_FILE") {
 		t.Errorf("Load(blank password file) error = %q, want remediation for the configured file channel", err)
@@ -1488,7 +1456,6 @@ func TestLoad_warns_when_the_env_password_is_padded(t *testing.T) {
 		{"inner spaces are not padding", "two words", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolatePasswordFile(t)
 			t.Setenv("PFX_PASSWORD", tc.password)
 			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
 
@@ -1584,7 +1551,6 @@ func TestLoad_warns_when_a_mounted_secret_password_is_padded(t *testing.T) {
 // Serial: it swaps slog.Default().
 func TestLoad_uses_the_env_password_verbatim(t *testing.T) {
 	const padded = "  s3cret\t"
-	isolatePasswordFile(t)
 	t.Setenv("PFX_PASSWORD", padded)
 	t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
 
@@ -1641,16 +1607,25 @@ func TestLoad_warns_when_both_password_channels_are_set(t *testing.T) {
 			logs := capture.Default(t)
 
 			t.Setenv("PFX_PASSWORD", tc.env)
-			t.Setenv("PFX_PASSWORD_FILE", tc.file)
+			if tc.file != "" {
+				t.Setenv("PFX_PASSWORD_FILE", tc.file)
+			}
 			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
 
 			if _, err := Load(); err != nil {
 				t.Fatalf("Load = %v, want nil", err)
 			}
 
-			got := logs.Contains("both PFX_PASSWORD and PFX_PASSWORD_FILE are set")
+			const conflict = "both PFX_PASSWORD and PFX_PASSWORD_FILE are set"
+			got := logs.Contains(conflict)
 			if got != tc.wantWarn {
 				t.Errorf("Load(env=%q file=%q) warned = %v, want %v; log = %v", tc.env, tc.file, got, tc.wantWarn, logs.Messages())
+			}
+			// A usable file won, so PFX_PASSWORD is the setting to remove. The
+			// whole text is compared: "remove PFX_PASSWORD_FILE" would pass a
+			// substring check for the opposite instruction.
+			if remedy := mustAttr(t, logs, conflict, "remediation"); tc.wantWarn && remedy != usableFileRemedy {
+				t.Errorf("Load(env=%q file=%q) conflict WARN remediation = %q, want %q", tc.env, tc.file, remedy, usableFileRemedy)
 			}
 			for _, r := range logs.Records() {
 				if strings.Contains(r.Message, "from-env") || strings.Contains(r.Message, "from-file") {
@@ -1667,38 +1642,131 @@ func TestLoad_warns_when_both_password_channels_are_set(t *testing.T) {
 	}
 }
 
+// The conflict WARN's two remedies, compared whole so a reworded or swapped
+// instruction fails.
+const (
+	usableFileRemedy = "remove PFX_PASSWORD from the environment so there is one place to change the secret"
+	blankFileRemedy  = "write a usable password to the file PFX_PASSWORD_FILE names, or set a PKCS#12-encodable PFX_PASSWORD and unset PFX_PASSWORD_FILE"
+)
+
 // TestLoad_warns_when_a_blank_file_overrides_a_configured_env_password pins the
-// conflict WARN in the configuration that needs it most: the mounted file is blank
-// and the opt-out lets startup proceed, so the file channel still wins and the
-// PFX_PASSWORD the operator did configure is discarded. Every generated bundle then
-// protects the private key with NO password while health stays green, and the
-// conflict WARN is the only line that says the env value was ignored. The existing
-// both-channels test only covers a file that supplied a secret, so moving the
-// conflict check beside the success INFO would drop this case silently. Serial: it
-// swaps slog.Default().
+// conflict WARN when a blank file the opt-out lets through discards a configured
+// PFX_PASSWORD: it is the only line saying so. Serial: it swaps slog.Default().
 func TestLoad_warns_when_a_blank_file_overrides_a_configured_env_password(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "blank")
-	if err := os.WriteFile(path, []byte("  \n\t"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PFX_PASSWORD", "from-env")
-	t.Setenv("PFX_PASSWORD_FILE", path)
-	t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "true")
+	for _, tc := range []struct {
+		name, content, env, wantPassword string
+	}{
+		{"whitespace file", "  \n\t", "from-env", ""},
+		{"newline-only file beside an unencodable PFX_PASSWORD", "\n", "bad\U0001F600", ""},
+		{"BOM-only file", "\ufeff", "from-env", "\ufeff"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "blank")
+			if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PFX_PASSWORD", tc.env)
+			t.Setenv("PFX_PASSWORD_FILE", path)
+			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "true")
 
-	logs := capture.Default(t)
+			logs := capture.Default(t)
 
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load(blank file, opt-out) = %v, want nil", err)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load(%s, opt-out) = %v, want nil", tc.name, err)
+			}
+			if got := cfg.Password.Reveal(); got != tc.wantPassword {
+				t.Fatalf("Load(%s) Password = %q, want %q: a blank file must never fall back to PFX_PASSWORD", tc.name, got, tc.wantPassword)
+			}
+			const conflict = "both PFX_PASSWORD and PFX_PASSWORD_FILE are set"
+			if n := logs.CountLevel(slog.LevelWarn, conflict); n != 1 {
+				t.Errorf("Load(%s, opt-out, PFX_PASSWORD set) logged %d WARN records matching %q, want exactly 1: "+
+					"nothing else tells the operator the configured password was discarded (logs %v)",
+					tc.name, n, conflict, logs.Messages())
+			}
+			// The file is what is wrong, so removing the discarded PFX_PASSWORD
+			// would lose the one real password the operator configured.
+			if remedy := mustAttr(t, logs, conflict, "remediation"); remedy != blankFileRemedy {
+				t.Errorf("Load(%s, opt-out) conflict WARN remediation = %q, want %q", tc.name, remedy, blankFileRemedy)
+			}
+		})
 	}
-	if cfg.Password.Reveal() != "" {
-		t.Fatalf("Load() Password = %q, want empty: a blank file must never fall back to PFX_PASSWORD", cfg.Password.Reveal())
+}
+
+// TestLoad_refused_password_file_draws_no_conflict_warning pins that a file
+// that stops startup never tells the operator to remove the working
+// PFX_PASSWORD beside it: the conflict WARN sits below every refusal. Serial:
+// it swaps slog.Default().
+func TestLoad_refused_password_file_draws_no_conflict_warning(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		cause         error
+	}{
+		{"blank file", "\n", errEmptyPassword},
+		{"invisible-only file", "\ufeff", errEmptyPassword},
+		{"unencodable file", "pw-\U0001F600", errUnencodablePassword},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "pfx")
+			if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PFX_PASSWORD", "a-real-password")
+			t.Setenv("PFX_PASSWORD_FILE", path)
+
+			logs := capture.Default(t)
+
+			if _, err := Load(); !errors.Is(err, tc.cause) {
+				t.Fatalf("Load(%s, PFX_PASSWORD set) = %v, want errors.Is(..., %v)", tc.name, err, tc.cause)
+			}
+			const conflict = "both PFX_PASSWORD and PFX_PASSWORD_FILE are set"
+			if n := logs.CountLevel(slog.LevelWarn, conflict); n != 0 {
+				t.Errorf("Load(%s, PFX_PASSWORD set) logged %d WARN records matching %q, want none: startup is refused, and the WARN would tell the operator to remove the working password (logs %v)",
+					tc.name, n, conflict, logs.Messages())
+			}
+		})
 	}
-	const conflict = "both PFX_PASSWORD and PFX_PASSWORD_FILE are set"
-	if n := logs.CountLevel(slog.LevelWarn, conflict); n != 1 {
-		t.Errorf("Load(blank file, opt-out, PFX_PASSWORD set) logged %d WARN records matching %q, want exactly 1: "+
-			"nothing else tells the operator the configured password was discarded (logs %v)",
-			n, conflict, logs.Messages())
+}
+
+// TestLoad_missing_password_file_keeps_the_not_exist_cause pins the error chain
+// of a missing secret file on both password pairs, beside a usable competing
+// environment value: the refusal stays classified as unreadable, keeps
+// fs.ErrNotExist reachable for errors.Is, holds no *fs.PathError (whose Path
+// field is the operator's KEY_FILE value), and names both variables but never
+// the file. Serial: it uses t.Setenv.
+func TestLoad_missing_password_file_keeps_the_not_exist_cause(t *testing.T) {
+	const basename = "distinct-missing-secret-basename"
+	for _, pair := range []struct{ key, file string }{
+		{"PFX_PASSWORD", "PFX_PASSWORD_FILE"},
+		{"INPUT_PFX_PASSWORD", "INPUT_PFX_PASSWORD_FILE"},
+	} {
+		t.Run(pair.file, func(t *testing.T) {
+			// The input pair is resolved after the required output one.
+			t.Setenv("PFX_PASSWORD", "output-password")
+			t.Setenv(pair.key, "a-usable-password")
+			t.Setenv(pair.file, filepath.Join(t.TempDir(), basename))
+
+			_, err := Load()
+			if !errors.Is(err, envx.ErrSecretFileUnreadable) || !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("Load(missing %s) = %v, want errors.Is for both envx.ErrSecretFileUnreadable and fs.ErrNotExist", pair.file, err)
+			}
+			// The errno this platform returns for the same missing file, so the
+			// check holds wherever the suite runs.
+			_, openErr := os.Open(os.Getenv(pair.file))
+			wantErrno, ok := errors.AsType[syscall.Errno](openErr)
+			if !ok {
+				t.Fatalf("setup: os.Open(missing fixture) = %v, want a syscall.Errno in its chain", openErr)
+			}
+			if gotErrno, ok := errors.AsType[syscall.Errno](err); !ok || gotErrno != wantErrno {
+				t.Errorf("Load(missing %s) = %v, want the syscall.Errno %d (%v) os.Open returns kept in the chain", pair.file, err, wantErrno, wantErrno)
+			}
+			if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+				t.Errorf("Load(missing %s) error chain holds a *fs.PathError with Path %q, which carries the operator's path", pair.file, pathErr.Path)
+			}
+			if msg := err.Error(); !strings.Contains(msg, "secret "+pair.key+" from "+pair.file) || strings.Contains(msg, basename) {
+				t.Errorf("Load(missing %s) = %q, want it to name %s and %s and omit the file name %q", pair.file, msg, pair.key, pair.file, basename)
+			}
+		})
 	}
 }
 
@@ -1722,7 +1790,6 @@ func TestLoad_wires_output_lifecycle(t *testing.T) {
 		{"unknown value warns and falls back to warn", "delete", outputpolicy.LifecycleWarn, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolatePasswordFile(t)
 			t.Setenv("PFX_PASSWORD", "pw")
 			t.Setenv("OUTPUT_LIFECYCLE", tc.raw)
 
@@ -1799,7 +1866,6 @@ func TestFallbackInterval_agrees_with_the_interval_Load_reports(t *testing.T) {
 		"999999999999999999999999999999", "0", "false", " FALSE ",
 	} {
 		t.Run(strconv.Quote(raw), func(t *testing.T) {
-			isolatePasswordFile(t)
 			t.Setenv("PFX_PASSWORD", "pw")
 			t.Setenv("FALLBACK_SCAN_HOURS", raw)
 
@@ -1922,7 +1988,6 @@ func setPasswordChannel(t *testing.T, channel, password string) {
 	t.Helper()
 	switch channel {
 	case "PFX_PASSWORD":
-		isolatePasswordFile(t)
 		t.Setenv("PFX_PASSWORD", password)
 	case "PFX_PASSWORD_FILE":
 		path := filepath.Join(t.TempDir(), "pfx-password")
@@ -2121,7 +2186,6 @@ func TestLoad_warns_when_the_scan_entry_budget_is_repaired(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolatePasswordFile(t)
 			t.Setenv("PFX_PASSWORD", "pw")
 			t.Setenv("MAX_SCAN_ENTRIES", tc.raw)
 
@@ -2162,7 +2226,6 @@ func TestLoad_warns_when_the_scan_entry_budget_is_repaired(t *testing.T) {
 // operator with a rejected value, a substituted default, and nothing saying that
 // "0"/"false" are not opt-outs here. Serial: it mutates env and slog.Default.
 func TestLoad_scan_entry_default_warn_names_the_accepted_range(t *testing.T) {
-	isolatePasswordFile(t)
 	t.Setenv("PFX_PASSWORD", "pw")
 	t.Setenv("MAX_SCAN_ENTRIES", "0")
 
@@ -2185,7 +2248,6 @@ func TestLoad_scan_entry_default_warn_names_the_accepted_range(t *testing.T) {
 func TestLoad_does_not_repair_a_usable_scan_entry_budget(t *testing.T) {
 	for _, raw := range []string{"", "   ", "1", "5000", "  5000 ", "200000"} {
 		t.Run(raw, func(t *testing.T) {
-			isolatePasswordFile(t)
 			t.Setenv("PFX_PASSWORD", "pw")
 			t.Setenv("MAX_SCAN_ENTRIES", raw)
 

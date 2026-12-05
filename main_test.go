@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/cplieger/cert-converter/internal/convert"
-	"github.com/cplieger/cert-converter/internal/logtext"
 	"github.com/cplieger/cert-converter/internal/mounts"
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
 	"github.com/cplieger/cert-converter/internal/process"
@@ -762,15 +761,6 @@ func TestRun_argv_dispatch_precedes_the_log_level_diagnostic(t *testing.T) {
 func runWithUnusablePassword(t *testing.T) (code int, out string) {
 	t.Helper()
 	t.Setenv("LOG_LEVEL", "bogus")
-	// Unset rather than blank: PFX_PASSWORD_FILE="" is SET-but-blank, which is a
-	// different documented case with its own WARN. The t.Setenv call first is
-	// what registers the restore and marks the test as environment-mutating.
-	for _, key := range []string{"PFX_PASSWORD", "PFX_PASSWORD_FILE", "PFX_ALLOW_EMPTY_PASSWORD"} {
-		t.Setenv(key, "")
-		if err := os.Unsetenv(key); err != nil {
-			t.Fatal(err)
-		}
-	}
 
 	capture.SwapDefault(t, slog.New(slog.DiscardHandler))
 	prevArgs := os.Args
@@ -806,61 +796,58 @@ func TestRun_startup_failure_diagnoses_the_configuration_and_exits_nonzero(t *te
 	}
 }
 
-// TestRun_sanitizes_the_secret_path_a_configuration_refusal_carries is this package's
-// half of the log-boundary rule internal/logtext states: every `"error"` attribute is
-// emitted as logtext.Path(err.Error()), whatever supplied the value.
-//
-// It is the one member of that rule whose crossing is witnessable here. An unusable
-// PFX_PASSWORD_FILE is a hard startup refusal, envx reports it by wrapping the
-// os.PathError that names the operator's own path, and resolvePassword returns that error
-// unchanged — so the invalid-configuration ERROR renders a string an operator chose. A
-// name holding an LF forges a record boundary in a single-line sink and one holding
-// U+202E (RIGHT-TO-LEFT OVERRIDE) reorders everything after it, so a reader is shown a
-// different path than the record names.
+// TestRun_unreadable_secret_file_refusal_omits_the_path pins that the
+// invalid-configuration ERROR for an unreadable secret file, on either password
+// pair, names both variables and never the path or the competing password. The
+// fixture path holds an LF and U+202E so a regression also trips the rune
+// checks.
 //
 // Serial (no t.Parallel): it swaps os.Args, os.Stderr and slog.Default(), and uses
 // t.Setenv.
-func TestRun_sanitizes_the_secret_path_a_configuration_refusal_carries(t *testing.T) {
-	t.Setenv("LOG_LEVEL", "info")
-	// Deliberately never created: the refusal for a secret file that cannot be read is
-	// what carries the path into the record.
-	secretPath := filepath.Join(t.TempDir(), "secret\n\u202egone.txt")
-	t.Setenv("PFX_PASSWORD_FILE", secretPath)
-	for _, key := range []string{"PFX_PASSWORD", "PFX_ALLOW_EMPTY_PASSWORD"} {
-		t.Setenv(key, "")
-		if err := os.Unsetenv(key); err != nil {
-			t.Fatal(err)
-		}
-	}
-	wantSanitized := logtext.Path(secretPath)
-	if wantSanitized == secretPath {
-		t.Fatalf("logtext.Path leaves the fixture path %q unchanged, so every assertion below would pass vacuously", secretPath)
-	}
+func TestRun_unreadable_secret_file_refusal_omits_the_path(t *testing.T) {
+	for _, pair := range []struct{ key, file, basename, competing string }{
+		{"PFX_PASSWORD", "PFX_PASSWORD_FILE", "gone-output-secret.txt", "sentinel-competing-output-password"},
+		{"INPUT_PFX_PASSWORD", "INPUT_PFX_PASSWORD_FILE", "gone-input-secret.txt", "sentinel-competing-input-password"},
+	} {
+		t.Run(pair.file, func(t *testing.T) {
+			t.Setenv("LOG_LEVEL", "info")
+			// The input pair is resolved after the output one, which must be usable
+			// for the input refusal to be the one reported.
+			t.Setenv("PFX_PASSWORD", "sentinel-valid-output-password")
+			t.Setenv(pair.key, pair.competing)
+			// Deliberately never created, so the refusal is the unreadable-file one.
+			secretPath := filepath.Join(t.TempDir(), "secret\n\u202e"+pair.basename)
+			t.Setenv(pair.file, secretPath)
+			capture.SwapDefault(t, slog.New(slog.DiscardHandler))
+			prevArgs := os.Args
+			os.Args = []string{"cert-watcher", watchSubcommand}
+			t.Cleanup(func() { os.Args = prevArgs })
 
-	capture.SwapDefault(t, slog.New(slog.DiscardHandler))
-	prevArgs := os.Args
-	os.Args = []string{"cert-watcher", watchSubcommand}
-	t.Cleanup(func() { os.Args = prevArgs })
+			var code int
+			out := captureStderr(t, func() { code = run() })
 
-	var code int
-	out := captureStderr(t, func() { code = run() })
-
-	if code != 1 {
-		t.Errorf("run() with an unreadable PFX_PASSWORD_FILE = %d, want 1; stderr %q", code, out)
-	}
-	if !strings.Contains(out, "invalid configuration") {
-		t.Fatalf("run() refused to start without the invalid-configuration record this test reads; stderr %q", out)
-	}
-	if !strings.Contains(out, wantSanitized) {
-		t.Errorf("the invalid-configuration record does not carry the secret path sanitized to %q; stderr %q", wantSanitized, out)
-	}
-	// Both the raw runes and the escapes production's TextHandler renders them as: the
-	// handler's escaping is what keeps this record unforgeable as deployed, so only the
-	// escaped form witnesses a value that arrived at the log un-gated.
-	for _, unsafe := range []string{"\u202e", `\u202e`, `\n`} {
-		if strings.Contains(out, unsafe) {
-			t.Errorf("stderr holds %q, so the operator-supplied path reached the log un-sanitized; stderr %q", unsafe, out)
-		}
+			if code != 1 {
+				t.Errorf("run() with an unreadable %s = %d, want 1; stderr %q", pair.file, code, out)
+			}
+			if !strings.Contains(out, "invalid configuration") {
+				t.Fatalf("run() refused to start without the invalid-configuration record this test reads; stderr %q", out)
+			}
+			if want := "secret " + pair.key + " from " + pair.file + ": secret file could not be read: open:"; !strings.Contains(out, want) {
+				t.Errorf("the invalid-configuration record does not name %s, %s and the failed step (want %q); stderr %q", pair.key, pair.file, want, out)
+			}
+			for _, leak := range []string{pair.basename, filepath.Dir(secretPath), pair.competing} {
+				if strings.Contains(out, leak) {
+					t.Errorf("the invalid-configuration record holds %q, the secret file path or the competing password; stderr %q", leak, out)
+				}
+			}
+			// Both the raw runes and the escapes production's TextHandler renders them as:
+			// either form means some part of the operator-supplied path reached the log.
+			for _, unsafe := range []string{"\u202e", `\u202e`, `\n`} {
+				if strings.Contains(out, unsafe) {
+					t.Errorf("stderr holds %q, so the operator-supplied path reached the log un-sanitized; stderr %q", unsafe, out)
+				}
+			}
+		})
 	}
 }
 
@@ -870,12 +857,6 @@ func runWithMissingOutputVolume(t *testing.T) (code int, out, absentOutput strin
 	t.Helper()
 	t.Setenv("LOG_LEVEL", "info")
 	t.Setenv("PFX_PASSWORD", "test-password")
-	for _, key := range []string{"PFX_PASSWORD_FILE", "PFX_ALLOW_EMPTY_PASSWORD"} {
-		t.Setenv(key, "")
-		if err := os.Unsetenv(key); err != nil {
-			t.Fatal(err)
-		}
-	}
 
 	absentOutput = filepath.Join(t.TempDir(), "absent-output")
 	capture.SwapDefault(t, slog.New(slog.DiscardHandler))
