@@ -4,10 +4,10 @@ go 1.27.4
 
 require (
 	github.com/cplieger/go/envx v1.1.0
-	github.com/cplieger/go/filesafe v1.1.0
+	github.com/cplieger/go/filesafe v1.2.0
 	github.com/cplieger/go/health/v2 v2.0.0
 	github.com/cplieger/go/httpserver v1.5.0
-	github.com/cplieger/go/measure/v2 v2.0.0
+	github.com/cplieger/go/measure/v2 v2.1.0
 	github.com/cplieger/go/slogx v1.1.0
 	github.com/cplieger/go/textsafe v1.1.0
 	github.com/fsnotify/fsnotify v1.10.1
@@ -17,6 +17,6 @@ require (
 
 require (
 	github.com/cplieger/go/pathinside v1.1.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 )
