@@ -12,7 +12,7 @@ require (
 	github.com/cplieger/go/textsafe v1.1.0
 	github.com/fsnotify/fsnotify v1.10.1
 	pgregory.net/rapid v1.3.0
-	software.sslmate.com/src/go-pkcs12 v0.7.4
+	software.sslmate.com/src/go-pkcs12 v0.8.0
 )
 
 require (
