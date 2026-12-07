@@ -60,10 +60,10 @@ func TestStartOps_serves_healthz(t *testing.T) {
 	addr := freeAddr(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	reg, _ := newMetrics(0)
-	wait, err := startOps(ctx, &config.Config{MetricsListenAddr: addr}, reg, newHealthz(marker, config.FallbackInterval()))
-	if err != nil {
+	wait, refusal := startOps(ctx, &config.Config{MetricsListenAddr: addr}, reg, newHealthz(marker, config.FallbackInterval()))
+	if refusal != nil {
 		cancel()
-		t.Fatalf("startOps(%s) = %v", addr, err)
+		t.Fatalf("startOps(%s) = %+v", addr, refusal)
 	}
 	t.Cleanup(func() {
 		cancel()
@@ -232,10 +232,10 @@ func TestStartOps_applies_ALLOWED_HOSTS(t *testing.T) {
 		t.Helper()
 		addr := freeAddr(t)
 		ctx, cancel := context.WithCancel(t.Context())
-		wait, err := startOps(ctx, &config.Config{MetricsListenAddr: addr, AllowedHosts: hosts}, reg, healthz)
-		if err != nil {
+		wait, refusal := startOps(ctx, &config.Config{MetricsListenAddr: addr, AllowedHosts: hosts}, reg, healthz)
+		if refusal != nil {
 			cancel()
-			t.Fatalf("startOps = %v", err)
+			t.Fatalf("startOps = %+v", refusal)
 		}
 		t.Cleanup(func() { cancel(); wait() })
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/metrics", http.NoBody)
@@ -260,8 +260,8 @@ func TestStartOps_applies_ALLOWED_HOSTS(t *testing.T) {
 	if code, body := status([]string{"cert-converter"}, "attacker.example"); code != http.StatusForbidden || !strings.Contains(body, "host_not_allowed") {
 		t.Errorf("an unlisted Host answered %d %q, want 403 host_not_allowed", code, body)
 	}
-	_, err := startOps(t.Context(), &config.Config{MetricsListenAddr: freeAddr(t), AllowedHosts: []string{"http://bad"}}, reg, healthz)
-	if err == nil || !strings.Contains(err.Error(), "ALLOWED_HOSTS") {
-		t.Errorf("a malformed entry gave %v, want a start error naming ALLOWED_HOSTS", err)
+	_, refusal := startOps(t.Context(), &config.Config{MetricsListenAddr: freeAddr(t), AllowedHosts: []string{"http://bad"}}, reg, healthz)
+	if refusal == nil || refusal.setting != "ALLOWED_HOSTS" {
+		t.Errorf("a malformed entry gave %+v, want a refusal naming ALLOWED_HOSTS", refusal)
 	}
 }

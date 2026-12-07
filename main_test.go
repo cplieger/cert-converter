@@ -476,7 +476,7 @@ func captureStderr(t *testing.T, fn func()) string {
 
 // TestDispatchArgs_usage_error_names_the_offending_argument pins the usage
 // diagnostic, which is the only operator-visible output of the reject path: the
-// rejected token is quoted back on stderr and the two usage lines follow it, so
+// rejected token is named by position on stderr and the two usage lines follow it, so
 // a mistyped HEALTHCHECK override is diagnosable from the container log instead
 // of being a bare exit 2. It also pins that the reject path never probes.
 // Serial (no t.Parallel): it swaps the process-global os.Stderr and runProbe.
@@ -492,24 +492,24 @@ func TestDispatchArgs_usage_error_names_the_offending_argument(t *testing.T) {
 			wantParts: []string{"no subcommand given", "usage: cert-watcher", "cert-watcher watch", "cert-watcher health"},
 		},
 		{
-			name:      "unrecognized argument is quoted back",
+			name:      "an unrecognized argument is named by position",
 			args:      []string{"cert-watcher", "helth"},
-			wantParts: []string{`unrecognized argument "helth"`, "usage: cert-watcher", "cert-watcher health"},
+			wantParts: []string{"argument 1 is not a subcommand", "usage: cert-watcher", "cert-watcher health"},
 		},
 		{
-			name:      "trailing operands are quoted back",
+			name:      "trailing operands are named by position",
 			args:      []string{"cert-watcher", "health", "typo"},
-			wantParts: []string{`unexpected trailing arguments ["typo"]`, "usage: cert-watcher", "cert-watcher health"},
+			wantParts: []string{"health takes no arguments; found extra input at position 2", "usage: cert-watcher", "cert-watcher health"},
 		},
 		{
-			name:      "trailing operands after watch are quoted back too",
+			name:      "trailing operands after watch are named by position too",
 			args:      []string{"cert-watcher", "watch", "typo"},
-			wantParts: []string{`unexpected trailing arguments ["typo"]`, "usage: cert-watcher", "cert-watcher watch"},
+			wantParts: []string{"watch takes no arguments; found extra input at position 2", "usage: cert-watcher", "cert-watcher watch"},
 		},
 		{
 			name:      "an unrecognized argument is named even with trailing operands",
 			args:      []string{"cert-watcher", "helth", "now"},
-			wantParts: []string{`unrecognized argument "helth"`, "usage: cert-watcher"},
+			wantParts: []string{"argument 1 is not a subcommand", "usage: cert-watcher"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -730,7 +730,7 @@ func TestHealthyAfterScan(t *testing.T) {
 //
 // The unrecognized-argument path is the cheap way in: dispatchArgs returns
 // exitUsage, so run() returns before it touches the health marker, the config,
-// or the /input and /output mounts. Asserting the quoted usage line first is
+// or the /input and /output mounts. Asserting the usage line first is
 // the precondition that keeps the absence assertion from passing vacuously.
 // Serial (no t.Parallel): it uses t.Setenv and swaps os.Args, os.Stderr and the
 // process-global slog default.
@@ -748,7 +748,7 @@ func TestRun_argv_dispatch_precedes_the_log_level_diagnostic(t *testing.T) {
 	if code != exitUsage {
 		t.Fatalf("run() with an unrecognized argument = %d, want %d; stderr %q", code, exitUsage, out)
 	}
-	if !strings.Contains(out, `unrecognized argument "helth"`) {
+	if !strings.Contains(out, "argument 1 is not a subcommand") {
 		t.Fatalf("precondition failed: run() never reached the argv dispatch; stderr %q", out)
 	}
 	if strings.Contains(out, "invalid LOG_LEVEL") {

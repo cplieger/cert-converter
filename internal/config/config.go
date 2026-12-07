@@ -12,14 +12,12 @@ import (
 
 	"github.com/cplieger/cert-converter/internal/convert"
 	"github.com/cplieger/cert-converter/internal/layout"
-	"github.com/cplieger/cert-converter/internal/logtext"
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
 	"github.com/cplieger/cert-converter/internal/scanbudget"
 	"github.com/cplieger/cert-converter/internal/scancadence"
 	"github.com/cplieger/go/httpserver/v2"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx"
-	"github.com/cplieger/go/textsafe"
 )
 
 // envFalseValue is the lexical "disabled" marker for env-var parsers.
@@ -121,11 +119,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
-	rawLifecycle := os.Getenv("OUTPUT_LIFECYCLE")
-	lifecycle, lifecycleKnown := outputpolicy.ParseLifecycle(rawLifecycle)
+	lifecycle, lifecycleKnown := outputpolicy.ParseLifecycle(os.Getenv("OUTPUT_LIFECYCLE"))
 	if !lifecycleKnown {
 		slog.Warn("unknown OUTPUT_LIFECYCLE, using the default",
-			"value", rejectedValue(rawLifecycle), "using", string(lifecycle), "expected", outputpolicy.LifecycleModes())
+			"using", string(lifecycle), "expected", outputpolicy.LifecycleModes())
 	}
 
 	formats, formatsExplicit, formatsValid := resolveFormats()
@@ -142,19 +139,18 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
-	rawEncoder := os.Getenv("PFX_ENCODER")
-	encName, known := convert.EncoderName(rawEncoder)
+	encName, known := convert.EncoderName(os.Getenv("PFX_ENCODER"))
 	if !known {
 		slog.Warn("unknown PFX_ENCODER, using the default profile",
-			"value", rejectedValue(rawEncoder), "using", string(encName), "expected", convert.EncoderNames())
+			"using", string(encName), "expected", convert.EncoderNames())
 	}
 	warnLegacyEncoderProtection(encName)
 
-	fallbackInterval, rawFallback, repair := fallbackIntervalFromEnv()
-	warnFallbackRepaired(rawFallback, repair)
+	fallbackInterval, repair := fallbackIntervalFromEnv()
+	warnFallbackRepaired(repair)
 	warnFallbackDisabled(fallbackInterval)
-	maxScanEntries, rawScanEntries, scanRepair := maxScanEntriesFromEnv()
-	warnMaxScanEntriesRepaired(rawScanEntries, scanRepair)
+	maxScanEntries, scanRepair := maxScanEntriesFromEnv()
+	warnMaxScanEntriesRepaired(scanRepair)
 	// Warned last (see warnPasswordStrength), so the weak-password WARN lands after
 	// the delivery, lifecycle, encoder, fallback and scan-ceiling diagnostics rather
 	// than ahead of them.
@@ -186,51 +182,43 @@ func Load() (Config, error) {
 // actually applies through scancadence.Effective, which floors the interval at
 // scancadence.Floor — so 0 selects the floor rather than disabling the rescan.
 func FallbackInterval() time.Duration {
-	interval, _, _ := fallbackIntervalFromEnv()
+	interval, _ := fallbackIntervalFromEnv()
 	return interval
 }
 
 // fallbackIntervalFromEnv reads FALLBACK_SCAN_HOURS and returns the effective
-// interval, the raw configured value (what a diagnostic must quote), and how the
-// parse had to repair it.
-func fallbackIntervalFromEnv() (interval time.Duration, raw string, repair fallbackRepair) {
-	raw = os.Getenv("FALLBACK_SCAN_HOURS")
-	interval, repair = parseFallbackInterval(raw)
-	return interval, raw, repair
+// interval and how the parse had to repair it.
+func fallbackIntervalFromEnv() (time.Duration, fallbackRepair) {
+	return parseFallbackInterval(os.Getenv("FALLBACK_SCAN_HOURS"))
 }
 
-// maxScanEntriesFromEnv reads MAX_SCAN_ENTRIES and returns the effective budget, the
-// raw configured value (what a diagnostic must quote), and how the parse had to
-// repair it.
-func maxScanEntriesFromEnv() (limit int, raw string, repair scanEntriesRepair) {
-	raw = os.Getenv("MAX_SCAN_ENTRIES")
-	limit, repair = parseMaxScanEntries(raw)
-	return limit, raw, repair
+// maxScanEntriesFromEnv reads MAX_SCAN_ENTRIES and returns the effective budget
+// and how the parse had to repair it.
+func maxScanEntriesFromEnv() (int, scanEntriesRepair) {
+	return parseMaxScanEntries(os.Getenv("MAX_SCAN_ENTRIES"))
 }
 
 // LogLevel returns the effective LOG_LEVEL as a slog level.
 func LogLevel() slog.Level {
-	lvl, _, _ := logLevelFromEnv()
+	lvl, _ := logLevelFromEnv()
 	return lvl
 }
 
 // logLevelFromEnv is the single home for the LOG_LEVEL name and its info
 // default, shared by the silent LogLevel reader and by WarnInvalidLogLevel.
-func logLevelFromEnv() (lvl slog.Level, raw string, ok bool) {
-	raw = os.Getenv("LOG_LEVEL")
-	lvl, ok = slogx.ParseLevel(raw, slog.LevelInfo)
-	return lvl, raw, ok
+func logLevelFromEnv() (slog.Level, bool) {
+	return slogx.ParseLevel(os.Getenv("LOG_LEVEL"), slog.LevelInfo)
 }
 
 // WarnInvalidLogLevel emits the operator-facing diagnostic for an unparseable
 // LOG_LEVEL.
 func WarnInvalidLogLevel() {
-	lvl, raw, ok := logLevelFromEnv()
+	lvl, ok := logLevelFromEnv()
 	if ok {
 		return
 	}
 	slog.Warn("invalid LOG_LEVEL, using default",
-		"value", rejectedValue(raw), "default", strings.ToLower(lvl.String()))
+		"default", strings.ToLower(lvl.String()))
 }
 
 // parseFallbackInterval parses a FALLBACK_SCAN_HOURS value into a re-scan
@@ -286,30 +274,18 @@ func parseMaxScanEntries(v string) (int, scanEntriesRepair) {
 	return scanbudget.Default, scanEntriesInvalid
 }
 
-// maxRejectedValueLogLen bounds the raw env value a rejection diagnostic quotes. An
-// operator's configured value is short, and nothing upstream of these parsers bounds
-// what the environment holds.
-const maxRejectedValueLogLen = 128
-
-// rejectedValue renders a rejected env value for a log attribute: this app's
-// single-line normalization, bounded at maxRejectedValueLogLen with the truncation
-// marker charged inside the limit. A value below the budget carrying no unsafe rune is
-// quoted byte for byte.
-func rejectedValue(raw string) string {
-	text, _ := textsafe.SanitizeSingleLineCapped(raw, maxRejectedValueLogLen, logtext.Marker)
-	return text
-}
-
 // warnFallbackRepaired emits the operator-facing diagnostic for a
-// FALLBACK_SCAN_HOURS value the parser could not use as configured.
-func warnFallbackRepaired(raw string, repair fallbackRepair) {
+// FALLBACK_SCAN_HOURS value the parser could not use as configured. It names the
+// setting and never its value, which may be a credential pasted into the wrong
+// variable.
+func warnFallbackRepaired(repair fallbackRepair) {
 	switch repair {
 	case fallbackClamped:
 		slog.Warn("FALLBACK_SCAN_HOURS too large, clamping",
-			"value", rejectedValue(raw), "max_hours", maxFallbackHours)
+			"max_hours", maxFallbackHours)
 	case fallbackInvalid:
 		slog.Warn("invalid FALLBACK_SCAN_HOURS, using default",
-			"value", rejectedValue(raw), "default", defaultFallbackInterval.String(),
+			"default", defaultFallbackInterval.String(),
 			"expected", "a whole number of hours, or 0/false to disable the periodic rescan")
 	case fallbackAccepted:
 		// The configured cadence was used as-is.
@@ -317,15 +293,16 @@ func warnFallbackRepaired(raw string, repair fallbackRepair) {
 }
 
 // warnMaxScanEntriesRepaired emits the operator-facing diagnostic for a
-// MAX_SCAN_ENTRIES value the parser could not use as configured.
-func warnMaxScanEntriesRepaired(raw string, repair scanEntriesRepair) {
+// MAX_SCAN_ENTRIES value the parser could not use as configured, naming the
+// setting and never its value.
+func warnMaxScanEntriesRepaired(repair scanEntriesRepair) {
 	switch repair {
 	case scanEntriesClamped:
 		slog.Warn("MAX_SCAN_ENTRIES too large, clamping",
-			"value", rejectedValue(raw), "max_entries", scanbudget.Ceiling)
+			"max_entries", scanbudget.Ceiling)
 	case scanEntriesInvalid:
 		slog.Warn("invalid MAX_SCAN_ENTRIES, using default",
-			"value", rejectedValue(raw), "default", scanbudget.Default,
+			"default", scanbudget.Default,
 			"expected", "a whole number of entries between 1 and "+strconv.Itoa(scanbudget.Ceiling)+" (there is no value that disables the budget)")
 	case scanEntriesAccepted:
 		// The configured budget was used as-is; nothing to report.

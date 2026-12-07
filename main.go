@@ -77,10 +77,55 @@ func newMetrics(fallback time.Duration) (*measure.Registry, *obs.Reporter) {
 	return obs.New(version, healthLease(fallback))
 }
 
+// opsRefusal is startOps' refusal: the setting to fix, the one-based positions
+// of its rejected entries if it is a list, and a fixed reason. It never holds
+// the configured value or the library's error text, which quotes the address.
+type opsRefusal struct {
+	setting   string
+	reason    string
+	positions []int
+}
+
+// logAttrs renders the refusal as log attributes.
+func (r *opsRefusal) logAttrs() []any {
+	attrs := []any{"setting", r.setting}
+	if len(r.positions) > 0 {
+		attrs = append(attrs, "positions", logtext.Positions(r.positions))
+	}
+	return append(attrs, "reason", r.reason)
+}
+
+// listenReason classifies a failed bind of METRICS_LISTEN_ADDR as fixed text.
+func listenReason(err error) string {
+	var errno syscall.Errno
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "shutdown began before the listener bound"
+	case errors.As(err, &errno):
+		// The kernel's own fixed text, such as "address already in use".
+		return errno.Error()
+	default:
+		return "the value is not a host:port address this host can resolve"
+	}
+}
+
 // startOps binds the ops listener and serves reg's page and healthz on it until
 // ctx ends; wait blocks until the server has shut down. An empty
-// METRICS_LISTEN_ADDR opens no listener.
-func startOps(ctx context.Context, cfg *config.Config, reg *measure.Registry, healthz http.Handler) (wait func(), err error) {
+// METRICS_LISTEN_ADDR opens no listener and checks no ALLOWED_HOSTS entry.
+func startOps(ctx context.Context, cfg *config.Config, reg *measure.Registry, healthz http.Handler) (wait func(), refusal *opsRefusal) {
+	// Checked here with the parser ListenOps uses, because ListenOps' own error
+	// reports the positions only as text.
+	if _, invalid := httpserver.ParseHostList(cfg.AllowedHosts); cfg.MetricsListenAddr != "" && len(invalid) > 0 {
+		positions := make([]int, len(invalid))
+		for i, idx := range invalid {
+			positions[i] = idx + 1
+		}
+		return nil, &opsRefusal{
+			setting:   "ALLOWED_HOSTS",
+			positions: positions,
+			reason:    "no Host can match the entry; give a bare host name or IP address, with no scheme, path or CIDR prefix",
+		}
+	}
 	ops, err := httpserver.ListenOps(ctx, httpserver.OpsConfig{
 		Metrics:      reg.Handler(),
 		Healthz:      healthz,
@@ -90,13 +135,17 @@ func startOps(ctx context.Context, cfg *config.Config, reg *measure.Registry, he
 		Hosts:        cfg.AllowedHosts,
 	})
 	if err != nil {
-		return nil, err
+		return nil, &opsRefusal{setting: "METRICS_LISTEN_ADDR", reason: listenReason(err)}
+	}
+	if addr := ops.Addr(); addr != nil {
+		slog.Info("serving metrics and healthz", "address", logtext.Path(addr.String()))
 	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		// The error names the bound address, never the configured string.
 		if err := httpserver.RunWithOps(ctx, ops); err != nil {
-			slog.Error("ops listener stopped", "address", logtext.Path(cfg.MetricsListenAddr), "error", logtext.Path(err.Error()))
+			slog.Error("ops listener stopped", "setting", "METRICS_LISTEN_ADDR", "error", logtext.Path(err.Error()))
 		}
 	}()
 	return func() { <-done }, nil
@@ -179,17 +228,38 @@ func dispatchArgs(args []string) int {
 		runProbe(healthMarkerPath, healthLease(config.FallbackInterval()))
 		return continueToWatcher // unreachable in production; runProbe exits
 	default:
+		// Arguments are named by position, never quoted: a credential pasted into
+		// a command line would otherwise land in the container log.
 		switch args[1] {
 		case healthSubcommand, watchSubcommand:
-			fmt.Fprintf(os.Stderr, "cert-watcher: unexpected trailing arguments %q\n", args[2:])
+			fmt.Fprintf(os.Stderr, "cert-watcher: %s takes no arguments; found extra input at %s %s\n",
+				args[1], positionNoun(len(args)-2), logtext.Positions(trailingPositions(len(args))))
 		default:
 			// Names the unrecognized token even when extra operands follow it: the
 			// token IS the mistake, and reporting only the operands hides it.
-			fmt.Fprintf(os.Stderr, "cert-watcher: unrecognized argument %q\n", args[1])
+			fmt.Fprintln(os.Stderr, "cert-watcher: argument 1 is not a subcommand")
 		}
 		usage()
 		return exitUsage
 	}
+}
+
+// trailingPositions returns the one-based positions of every argument after the
+// subcommand in an argv of n elements.
+func trailingPositions(n int) []int {
+	positions := make([]int, 0, n-2)
+	for p := 2; p < n; p++ {
+		positions = append(positions, p)
+	}
+	return positions
+}
+
+// positionNoun is "position" for one argument and "positions" for more.
+func positionNoun(n int) string {
+	if n == 1 {
+		return "position"
+	}
+	return "positions"
 }
 
 // dispatchArgs sentinels.
@@ -255,7 +325,6 @@ func run() int {
 			"output_formats", strings.Join(cfg.Formats.Names(), ","), "output_layout", string(cfg.Layout),
 			"output_lifecycle", string(cfg.Lifecycle), "max_scan_entries", cfg.MaxScanEntries,
 			"excluded_input_paths", excludedPathsAttr(cfg.Exclude.Paths(), secretFiles),
-			"metrics_listen_addr", logtext.Path(cfg.MetricsListenAddr),
 		},
 	)...)
 
@@ -274,12 +343,11 @@ func run() int {
 	// of leaving it converting with no page.
 	reg, reporter := newMetrics(cfg.FallbackInterval)
 	opsCtx, stopOps := context.WithCancel(ctx)
-	waitOps, err := startOps(opsCtx, &cfg, reg, newHealthz(st, cfg.FallbackInterval))
-	if err != nil {
+	waitOps, refusal := startOps(opsCtx, &cfg, reg, newHealthz(st, cfg.FallbackInterval))
+	if refusal != nil {
 		stopOps()
-		slog.Error("cannot start the ops listener; refusing to start",
-			"address", logtext.Path(cfg.MetricsListenAddr), "error", logtext.Path(err.Error()),
-			"remediation", "set METRICS_LISTEN_ADDR to a free address such as :9468 and ALLOWED_HOSTS to host names or IPs, or unset them")
+		slog.Error("cannot start the ops listener; refusing to start", append(refusal.logAttrs(),
+			"remediation", "set METRICS_LISTEN_ADDR to a free address such as :9468 and ALLOWED_HOSTS to host names or IPs, or unset them")...)
 		return 1
 	}
 	defer func() {
