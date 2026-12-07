@@ -15,15 +15,15 @@ func TestParseFormats(t *testing.T) {
 		raw          string
 		want         outputpolicy.Formats
 		wantNames    []string
-		wantRejected []string
+		wantRejected []int
 		wantExplicit bool
 	}{
 		{name: "unset keeps legacy default", want: outputpolicy.Formats{PFX: true}, wantNames: []string{"pfx"}},
 		{name: "pfx only", raw: "pfx", want: outputpolicy.Formats{PFX: true}, wantNames: []string{"pfx"}, wantExplicit: true},
 		{name: "pem only", raw: "pem", want: outputpolicy.Formats{PEM: true}, wantNames: []string{"pem"}, wantExplicit: true},
 		{name: "both are normalized and deduplicated", raw: " PEM, pfx,pem ", want: outputpolicy.Formats{PFX: true, PEM: true}, wantNames: []string{"pfx", "pem"}, wantExplicit: true},
-		{name: "known survives unknown", raw: "jks,pem", want: outputpolicy.Formats{PEM: true}, wantNames: []string{"pem"}, wantRejected: []string{"jks"}, wantExplicit: true},
-		{name: "all unknown falls back safely", raw: "jks,der", want: outputpolicy.Formats{PFX: true}, wantNames: []string{"pfx"}, wantRejected: []string{"jks", "der"}},
+		{name: "known survives unknown", raw: "jks,pem", want: outputpolicy.Formats{PEM: true}, wantNames: []string{"pem"}, wantRejected: []int{1}, wantExplicit: true},
+		{name: "all unknown falls back safely", raw: "jks,der", want: outputpolicy.Formats{PFX: true}, wantNames: []string{"pfx"}, wantRejected: []int{1, 2}},
 		{name: "empty list members carry no intent", raw: ",pfx,,", want: outputpolicy.Formats{PFX: true}, wantNames: []string{"pfx"}, wantExplicit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

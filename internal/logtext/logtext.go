@@ -3,7 +3,8 @@
 // textsafe's own "...", so an operator can tell a cut record from one that ends
 // there; the sanitizing gate every filesystem-derived log attribute passes through
 // (Path); the byte-bounding helper that does NOT sanitize (Cap); and the path-inventory
-// renderer that composes both (CapJoin).
+// renderer that composes both (CapJoin); and Positions, which names a rejected entry
+// or argument by where it sits instead of by its text.
 //
 // The rule its four consumers follow, stated once so a reader can check it: in main,
 // internal/process, internal/watch and internal/mounts every `"error"` attribute is
@@ -12,6 +13,7 @@
 package logtext
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/cplieger/go/textsafe"
@@ -56,4 +58,15 @@ func CapJoin(names []string, limit int) string {
 		joined.WriteString(part)
 	}
 	return joined.String()
+}
+
+// Positions renders one-based positions as "2, 5", the form a rejection names a
+// list entry or argument by: its text may be a credential pasted into the wrong
+// setting.
+func Positions(positions []int) string {
+	texts := make([]string, len(positions))
+	for i, p := range positions {
+		texts[i] = strconv.Itoa(p)
+	}
+	return strings.Join(texts, ", ")
 }

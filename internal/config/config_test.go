@@ -15,13 +15,11 @@ import (
 	"time"
 
 	"github.com/cplieger/cert-converter/internal/convert"
-	"github.com/cplieger/cert-converter/internal/logtext"
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
 	"github.com/cplieger/cert-converter/internal/scanbudget"
 	"github.com/cplieger/cert-converter/internal/scancadence"
 	"github.com/cplieger/go/envx/v2"
 	"github.com/cplieger/go/slogx/capture"
-	"github.com/cplieger/go/textsafe"
 )
 
 func TestLoad_empty_password_optout_warns_only_on_unrecognized_values(t *testing.T) {
@@ -226,7 +224,7 @@ func TestFallbackInterval_is_silent(t *testing.T) {
 
 // TestLoad_warns_when_the_fallback_value_is_repaired pins the two repair
 // diagnostics at their new home. Both values are silently repaired, so the WARN
-// naming the rejected value is the operator's only way to tell an intended
+// naming the setting is the operator's only way to tell an intended
 // cadence from a default or a clamp. Message text, level and attribute keys are
 // asserted verbatim: an operator's grep keys on them. Exactly one record per process start, and the derived value is asserted
 // beside the warning so the two cannot drift.
@@ -249,29 +247,20 @@ func TestLoad_warns_when_the_fallback_value_is_repaired(t *testing.T) {
 			name: "excessive value is clamped", raw: "87601", want: 87600 * time.Hour,
 			message: "FALLBACK_SCAN_HOURS too large, clamping", attrKey: "max_hours", attrWant: "87600",
 		},
-		// Both WARNs quote the value as CONFIGURED, untrimmed apart from the
-		// rejected-value gate's normalization (a tab or newline becomes a space, so the
-		// padding stays visible): a value that is unusable only because of a stray space
-		// looks correct in the log once it is trimmed, and nothing else reports the
-		// difference.
 		{
-			name: "padded invalid value is quoted untrimmed", raw: " abc\t", want: 6 * time.Hour,
+			name: "padded invalid value uses default", raw: " abc\t", want: 6 * time.Hour,
 			message: "invalid FALLBACK_SCAN_HOURS, using default", attrKey: "default", attrWant: "6h0m0s",
 		},
 		{
-			name: "padded excessive value is quoted untrimmed", raw: " 87601 ", want: 87600 * time.Hour,
+			name: "padded excessive value is clamped", raw: " 87601 ", want: 87600 * time.Hour,
 			message: "FALLBACK_SCAN_HOURS too large, clamping", attrKey: "max_hours", attrWant: "87600",
 		},
-		// The rejected value is the one config-load output an untrusted environment
-		// sizes and spells, so these two shapes pin the gate rather than the value: a
-		// terminal-escape introducer must not survive into the record, and a value past
-		// the budget must arrive cut and marked instead of whole.
 		{
-			name: "a control-bearing value is normalized", raw: "12\x1b[31mh", want: 6 * time.Hour,
+			name: "a control-bearing value uses default", raw: "12\x1b[31mh", want: 6 * time.Hour,
 			message: "invalid FALLBACK_SCAN_HOURS, using default", attrKey: "default", attrWant: "6h0m0s",
 		},
 		{
-			name: "an over-budget value is cut and marked", raw: strings.Repeat("9", 300), want: 87600 * time.Hour,
+			name: "an overflowing value is clamped", raw: strings.Repeat("9", 300), want: 87600 * time.Hour,
 			message: "FALLBACK_SCAN_HOURS too large, clamping", attrKey: "max_hours", attrWant: "87600",
 		},
 	} {
@@ -297,7 +286,7 @@ func TestLoad_warns_when_the_fallback_value_is_repaired(t *testing.T) {
 				t.Errorf("Load() with FALLBACK_SCAN_HOURS=%q logged %d records with the exact message %q, want 1 (logs %v)",
 					tc.raw, n, tc.message, logs.Messages())
 			}
-			assertRejectedValue(t, logs, tc.message, tc.raw)
+			assertValueOmitted(t, logs, tc.message, tc.raw)
 			if !logs.HasAttr(capture.Message(tc.message), capture.AttrName(tc.attrKey), tc.attrWant) {
 				t.Errorf("Load() with FALLBACK_SCAN_HOURS=%q WARN %q = %q, want %q=%q (logs %v)",
 					tc.raw, tc.attrKey, mustAttr(t, logs, tc.message, tc.attrKey), tc.attrKey, tc.attrWant, logs.Messages())
@@ -345,26 +334,20 @@ func mustAttr(t *testing.T, logs *capture.Recorder, msgSub, key string) string {
 	return got
 }
 
-// assertRejectedValue checks a rejection WARN's "value" attribute against the gate
-// every rejected env value passes through. The gate's own output IS the expectation
-// rather than a re-derivation of the sanitize-cap-mark rule, so a reintroduced local
-// composition — a second cap, a marker appended outside the budget — shows up here as a
-// difference; and a cut is asserted to be MARKED, because that mark is the operator's
-// only signal that the value they configured is longer than the record.
-func assertRejectedValue(t *testing.T, logs *capture.Recorder, msgSub, raw string) {
+// assertValueOmitted checks that the rejection WARN matching msgSub carries no
+// "value" attribute and does not quote raw anywhere (rule 10.2 of the app
+// security standard: name a rejected setting, never its value).
+func assertValueOmitted(t *testing.T, logs *capture.Recorder, msgSub, raw string) {
 	t.Helper()
-	got, ok := logs.AttrValue(capture.Message(msgSub), "value")
-	if !ok {
-		t.Fatalf("the WARN matching %q carries no value attribute (logs %v)", msgSub, logs.Messages())
+	if got, ok := logs.AttrValue(capture.Message(msgSub), "value"); ok {
+		t.Errorf("the WARN matching %q carries value=%q; a rejected value may be a pasted credential", msgSub, got)
 	}
-	want, cut := textsafe.SanitizeSingleLineCapped(raw, maxRejectedValueLogLen, logtext.Marker)
-	if got != want {
-		t.Errorf("the WARN for %q carried value=%q, want the gate's own %q: nothing may quote a rejected value raw",
-			raw, got, want)
-	}
-	if cut && !strings.HasSuffix(got, logtext.Marker) {
-		t.Errorf("the WARN for a %d-byte value carried %q, want the cut named with %q",
-			len(raw), got, logtext.Marker)
+	if trimmed := strings.TrimSpace(raw); trimmed != "" {
+		for _, msg := range logs.Messages() {
+			if strings.Contains(msg, trimmed) {
+				t.Errorf("record %q quotes the rejected value %q", msg, raw)
+			}
+		}
 	}
 }
 
@@ -863,7 +846,7 @@ func TestLogLevel(t *testing.T) {
 		{"slog offset", "info+2", slog.LevelInfo + 2, true},
 		{"unparseable reports not ok and keeps info", "loud", slog.LevelInfo, false},
 		{"a control-bearing value is normalized in the WARN", "de\x1bbug", slog.LevelInfo, false},
-		{"an over-budget value is cut and marked", strings.Repeat("x", 300), slog.LevelInfo, false},
+		{"an overflowing value is clamped", strings.Repeat("x", 300), slog.LevelInfo, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("LOG_LEVEL", tc.raw)
@@ -893,7 +876,7 @@ func TestLogLevel(t *testing.T) {
 			if tc.wantOK {
 				return
 			}
-			assertRejectedValue(t, logs, "invalid LOG_LEVEL", tc.raw)
+			assertValueOmitted(t, logs, "invalid LOG_LEVEL", tc.raw)
 			wantDefault := strings.ToLower(tc.want.String())
 			if got := mustAttr(t, logs, "invalid LOG_LEVEL", "default"); got != wantDefault {
 				t.Errorf("the WARN for LOG_LEVEL=%q carried default=%q, want %q (the level actually in effect)",
@@ -1021,8 +1004,8 @@ func TestLoad_unknown_encoder_warns_and_falls_back_to_modern2023(t *testing.T) {
 			if warned != tc.wantWarn {
 				t.Errorf("Load() with PFX_ENCODER=%q warned = %v, want %v (log: %v)", tc.raw, warned, tc.wantWarn, logs.Messages())
 			}
-			if tc.wantWarn && !logs.AttrContains("unknown PFX_ENCODER", "value", tc.raw) {
-				t.Errorf("Load() with PFX_ENCODER=%q logged %v, want the rejected value named so an operator can spot the typo", tc.raw, logs.Messages())
+			if tc.wantWarn {
+				assertValueOmitted(t, logs, "unknown PFX_ENCODER", tc.raw)
 			}
 			// The message says only "using the default profile", so these two attrs
 			// are the record's only statement of WHICH profile is in effect and which
@@ -1868,8 +1851,8 @@ func TestLoad_wires_output_lifecycle(t *testing.T) {
 			if warned != tc.wantWarn {
 				t.Errorf("Load() with OUTPUT_LIFECYCLE=%q warned = %v, want %v (log: %v)", tc.raw, warned, tc.wantWarn, logs.Messages())
 			}
-			if tc.wantWarn && !logs.AttrContains("unknown OUTPUT_LIFECYCLE", "value", tc.raw) {
-				t.Errorf("Load() with OUTPUT_LIFECYCLE=%q logged %v, want the rejected value named so an operator can spot the typo", tc.raw, logs.Messages())
+			if tc.wantWarn {
+				assertValueOmitted(t, logs, "unknown OUTPUT_LIFECYCLE", tc.raw)
 			}
 			// The message says only "using the default", so these two attrs are the
 			// record's only statement of the effective mode and the accepted set.
@@ -2209,7 +2192,7 @@ func scanRepairName(r scanEntriesRepair) string {
 
 // TestLoad_warns_when_the_scan_entry_budget_is_repaired pins the two repair
 // diagnostics at their only home. Both values are silently repaired, so the WARN
-// naming the rejected value is the operator's only way to tell an intended budget
+// naming the setting is the operator's only way to tell an intended budget
 // from a default or a clamp. Message text, level and attribute keys are asserted
 // verbatim: an operator's grep keys on them. Exactly one record per process start.
 // slog.Default is process-global, so this test must not run in parallel.
@@ -2233,17 +2216,12 @@ func TestLoad_warns_when_the_scan_entry_budget_is_repaired(t *testing.T) {
 			name: "excessive value is clamped", raw: "200001",
 			message: "MAX_SCAN_ENTRIES too large, clamping", attrKey: "max_entries", attrWant: "200000",
 		},
-		// Both WARNs quote the value as CONFIGURED, untrimmed apart from the
-		// rejected-value gate's normalization (a tab or newline becomes a space, so the
-		// padding stays visible): a value that is unusable only because of a stray space
-		// looks correct in the log once it is trimmed, and nothing else reports the
-		// difference.
 		{
-			name: "padded invalid value is quoted untrimmed", raw: " abc\t",
+			name: "padded invalid value uses default", raw: " abc\t",
 			message: "invalid MAX_SCAN_ENTRIES, using default", attrKey: "default", attrWant: "10000",
 		},
 		{
-			name: "padded excessive value is quoted untrimmed", raw: " 200001 ",
+			name: "padded excessive value is clamped", raw: " 200001 ",
 			message: "MAX_SCAN_ENTRIES too large, clamping", attrKey: "max_entries", attrWant: "200000",
 		},
 	} {
@@ -2265,14 +2243,14 @@ func TestLoad_warns_when_the_scan_entry_budget_is_repaired(t *testing.T) {
 				t.Errorf("Load() with MAX_SCAN_ENTRIES=%q logged %d records with the exact message %q, want 1 (logs %v)",
 					tc.raw, n, tc.message, logs.Messages())
 			}
-			assertRejectedValue(t, logs, tc.message, tc.raw)
+			assertValueOmitted(t, logs, tc.message, tc.raw)
 			if !logs.HasAttr(capture.Message(tc.message), capture.AttrName(tc.attrKey), tc.attrWant) {
 				t.Errorf("Load() with MAX_SCAN_ENTRIES=%q WARN %q = %q, want %q=%q (logs %v)",
 					tc.raw, tc.attrKey, mustAttr(t, logs, tc.message, tc.attrKey), tc.attrKey, tc.attrWant, logs.Messages())
 			}
 			// The value the scanner will use must agree with the record that
 			// explains the repair, or the log describes a budget nothing enforces.
-			wantLimit, _, _ := maxScanEntriesFromEnv()
+			wantLimit, _ := maxScanEntriesFromEnv()
 			if cfg.MaxScanEntries != wantLimit {
 				t.Errorf("Load().MaxScanEntries = %d, want %d", cfg.MaxScanEntries, wantLimit)
 			}

@@ -9,20 +9,21 @@ import (
 	"strings"
 
 	"github.com/cplieger/cert-converter/internal/layout"
+	"github.com/cplieger/cert-converter/internal/logtext"
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
 	"github.com/cplieger/go/envx/v2"
 	"github.com/cplieger/go/masked"
 )
 
-// resolveFormats reads OUTPUT_FORMATS and reports every token the parser had to
-// reject.
+// resolveFormats reads OUTPUT_FORMATS and reports the position of every token the
+// parser had to reject.
 func resolveFormats() (formats outputpolicy.Formats, explicit, valid bool) {
 	raw := os.Getenv("OUTPUT_FORMATS")
 	formats, rejected := outputpolicy.ParseFormats(raw)
 	valid = len(rejected) == 0
 	if !valid {
 		slog.Warn("OUTPUT_FORMATS contains unrecognized formats; ignoring them",
-			"rejected", rejectedValue(strings.Join(rejected, ",")),
+			"positions", logtext.Positions(rejected),
 			"using", strings.Join(formats.Names(), ","),
 			"expected", outputpolicy.FormatNames())
 	}
@@ -38,7 +39,7 @@ func resolveLayout(lifecycle outputpolicy.Lifecycle) (outputpolicy.Layout, bool,
 	layoutMode, known := outputpolicy.ParseLayout(raw)
 	if !known {
 		slog.Warn("unknown OUTPUT_LAYOUT, using the default layout with report-only lifecycle",
-			"value", rejectedValue(raw), "using", string(layoutMode), "expected", outputpolicy.LayoutModes())
+			"using", string(layoutMode), "expected", outputpolicy.LayoutModes())
 		lifecycle = outputpolicy.LifecycleWarn
 	}
 	return layoutMode, outputpolicy.LayoutExplicit(raw), lifecycle
@@ -68,22 +69,23 @@ func resolveExcludePaths(lifecycle outputpolicy.Lifecycle) (layout.ExcludeSet, o
 	if strings.TrimSpace(raw) == "" {
 		return layout.ExcludeSet{}, lifecycle
 	}
-	var accepted, rejected []string
-	for token := range strings.SplitSeq(raw, ",") {
+	var accepted []string
+	var rejected []int
+	for i, token := range strings.Split(raw, ",") {
 		entry := strings.TrimSpace(token)
 		if entry == "" {
 			// "a,,b" carries no intent in the empty slot; nothing to reject.
 			continue
 		}
 		if !validExcludePath(entry) {
-			rejected = append(rejected, entry)
+			rejected = append(rejected, i+1)
 			continue
 		}
 		accepted = append(accepted, entry)
 	}
 	if len(rejected) > 0 {
 		slog.Warn("INPUT_EXCLUDE_PATHS contains entries that are not usable relative paths; ignoring them",
-			"rejected", rejectedValue(strings.Join(rejected, ",")),
+			"positions", logtext.Positions(rejected),
 			"remediation", "name each entry as a path relative to /input, without a leading slash and without any .. component")
 		if lifecycle == outputpolicy.LifecycleSync {
 			slog.Warn("OUTPUT_LIFECYCLE=sync is disabled because INPUT_EXCLUDE_PATHS is partly unusable; orphans are reported instead of deleted",

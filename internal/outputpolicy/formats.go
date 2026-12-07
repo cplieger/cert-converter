@@ -33,9 +33,10 @@ func DefaultFormats() Formats { return Formats{PFX: true} }
 
 // ParseFormats normalises a raw OUTPUT_FORMATS value: a comma-separated subset of
 // the format names, case-insensitive, duplicates folded. It returns the parsed set
-// and the tokens it rejected; when no accepted token remains it returns the
-// default so a typo can never leave a scan producing nothing.
-func ParseFormats(raw string) (formats Formats, rejected []string) {
+// and the one-based positions of the comma-separated tokens it rejected; when no
+// accepted token remains it returns the default so a typo can never leave a scan
+// producing nothing.
+func ParseFormats(raw string) (formats Formats, rejected []int) {
 	formats, rejected, _ = parseFormats(raw)
 	return formats, rejected
 }
@@ -48,11 +49,11 @@ func FormatsExplicit(raw string) bool {
 	return explicit
 }
 
-func parseFormats(raw string) (formats Formats, rejected []string, explicit bool) {
+func parseFormats(raw string) (formats Formats, rejected []int, explicit bool) {
 	if strings.TrimSpace(raw) == "" {
 		return DefaultFormats(), nil, false
 	}
-	for token := range strings.SplitSeq(raw, ",") {
+	for i, token := range strings.Split(raw, ",") {
 		token = strings.TrimSpace(token)
 		switch Format(strings.ToLower(token)) {
 		case formatPFX:
@@ -64,7 +65,7 @@ func parseFormats(raw string) (formats Formats, rejected []string, explicit bool
 		case "":
 			// "pfx,,pem" carries no intent in the empty slot; nothing to reject.
 		default:
-			rejected = append(rejected, token)
+			rejected = append(rejected, i+1)
 		}
 	}
 	if !formats.PFX && !formats.PEM {

@@ -4,7 +4,7 @@ This page explains every cert-converter setting, the two mounts and the permissi
 
 ## Where settings live
 
-Every setting is an environment variable. The container reads them once when it starts, so recreate the container after a change. The startup line, `starting cert watcher`, shows the settings in use, and never the passwords themselves. The `health` subcommand also reads `FALLBACK_SCAN_HOURS` on every probe, and it never logs a warning about it.
+Every setting is an environment variable. The container reads them once when it starts, so recreate the container after a change. The startup line, `starting cert watcher`, shows the settings in use, and never the passwords themselves. A WARN or error about a value cert-converter cannot use names the setting, and the position of the entry in a list, but never the value, because a secret pasted into the wrong variable would otherwise reach the log. The `health` subcommand also reads `FALLBACK_SCAN_HOURS` on every probe, and it never logs a warning about it.
 
 ## Passwords
 
@@ -47,7 +47,7 @@ Both legacy profiles log a WARN at start, because their single-iteration SHA-1 M
 
 - `pfx` writes a PKCS#12 bundle for each certificate.
 - `pem` writes a `<name>.crt` and `<name>.key` pair. A PEM source is copied verbatim, and a bundle source is decoded and written as PEM. The `.key` file is a plaintext private key on disk. [Security](hardening.md#passwords-and-private-keys) explains when to turn it on.
-- An unrecognized entry is ignored with a WARN. A value with no usable entry falls back to the default.
+- An unrecognized entry is ignored with a WARN, whose `positions` field counts entries from 1. A value with no usable entry falls back to the default.
 - An invalid value also forces `OUTPUT_LIFECYCLE=warn`, so a typo can never enable deletion under a format set you did not choose.
 - Switching a format off leaves its old files in place under `warn` and `keep`. Under `sync` they are removed, because setting `OUTPUT_FORMATS` explicitly states that the remaining set is complete.
 
@@ -77,7 +77,7 @@ While no input password is set, bundle input is off. `.pfx` and `.p12` files are
 - A path naming a folder covers everything beneath it. A path naming a file covers that file.
 - Excluding one spelling of a name never strands another, so excluding `site.crt` still lets a `site.pfx` beside it convert.
 - Files cert-converter produced earlier for an excluded path become ordinary orphans, and `OUTPUT_LIFECYCLE` decides them as it does when you switch a format off. `keep` is silent, `warn` reports them and `sync` removes them. Cleanup keeps working for every other source.
-- An entry that is absolute, climbs above the mount or names the mount itself is reported and ignored. Such an entry also forces `OUTPUT_LIFECYCLE=warn`, so a value cert-converter could only partly parse never authorizes a deletion.
+- An entry that is absolute, climbs above the mount or names the mount itself is reported by its position in the list and ignored. Such an entry also forces `OUTPUT_LIFECYCLE=warn`, so a value cert-converter could only partly parse never authorizes a deletion.
 - When every source found is excluded, the scan produces nothing and a WARN says so.
 
 Do not use permissions to leave out a path. A path cert-converter cannot read counts as unreadable, which turns off cleanup for every scan and reports a standing warning. An excluded path leaves cleanup working.
@@ -144,8 +144,8 @@ An output whose input sits behind an unreadable folder or an unresolvable symlin
 `METRICS_LISTEN_ADDR` is a listen address, a host and a port or a port alone such as `:9468`. While it is unset or empty, cert-converter opens no port.
 
 - Leading and trailing spaces and invisible characters are removed, so `" :9468"` listens on `:9468`.
-- The address is bound at startup, before the first scan. An address that is malformed or already taken stops the container with one error naming `METRICS_LISTEN_ADDR`, and cert-converter never falls back to another address.
-- `ALLOWED_HOSTS` limits the `Host` names the listener serves. A request whose `Host` is not listed gets `403` with the code `host_not_allowed`, so a scraper or a prober must use a listed name. A request from the container itself passes, so the Docker health check needs no entry. An entry no `Host` can match, such as one with a scheme or a path, stops the container with an error naming `ALLOWED_HOSTS`.
+- The address is bound at startup, before the first scan. An address that is malformed or already taken stops the container with one error naming `METRICS_LISTEN_ADDR`, and cert-converter never falls back to another address. Once bound, a `serving metrics and healthz` record gives the address.
+- `ALLOWED_HOSTS` limits the `Host` names the listener serves. A request whose `Host` is not listed gets `403` with the code `host_not_allowed`, so a scraper or a prober must use a listed name. A request from the container itself passes, so the Docker health check needs no entry. An entry no `Host` can match, such as one with a scheme or a path, stops the container with an error naming `ALLOWED_HOSTS` and the entry's position.
 - The listener answers `GET /metrics` and `GET /healthz` with no login, so keep the port on your network. [Monitoring and alerts](monitoring.md) lists the series and what `/healthz` answers.
 
 ## Logging
