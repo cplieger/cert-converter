@@ -18,7 +18,7 @@ import (
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
 	"github.com/cplieger/cert-converter/internal/scanbudget"
 	"github.com/cplieger/cert-converter/internal/scancadence"
-	"github.com/cplieger/go/envx/v2"
+	"github.com/cplieger/go/envx/v3"
 	"github.com/cplieger/go/slogx/capture"
 )
 

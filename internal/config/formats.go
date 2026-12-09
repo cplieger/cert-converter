@@ -11,7 +11,7 @@ import (
 	"github.com/cplieger/cert-converter/internal/layout"
 	"github.com/cplieger/cert-converter/internal/logtext"
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
-	"github.com/cplieger/go/envx/v2"
+	"github.com/cplieger/go/envx/v3"
 	"github.com/cplieger/go/masked"
 )
 
