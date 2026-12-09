@@ -132,21 +132,21 @@ An output whose input sits behind an unreadable folder or an unresolvable symlin
 - When a scan reaches it, the scan converts and removes nothing further. A WARN names the path it reached, and health stays unchanged, because no restart shrinks the tree. Cleanup is skipped for that scan.
 - If your certificate tree is larger than the default, raise this and the container's memory limit together. One scan's memory grows with the total length of the paths it reads, not only with their number. Raising this alone can push the scan past a fixed memory limit, where it is killed and converts nothing at all.
 - Where the memory limit cannot move, lower this ceiling or set `OUTPUT_LIFECYCLE=keep`, which skips the walk of `/output`.
-- An empty, whitespace, invalid, zero or negative value uses `10000`, and a value above `200000` is clamped to that ceiling. Either repair is reported by a WARN at start naming the value you set. No value turns the budget off.
+- An empty, whitespace, invalid, zero or negative value uses `10000`, and a value above `200000` is clamped to that ceiling. Either repair is reported by a WARN at start that names the setting and the value used instead, the default or the ceiling, never the value you set. No value turns the budget off.
 
 ## Metrics
 
 | Variable | Description | Default |
 | --- | --- | --- |
-| `METRICS_LISTEN_ADDR` | Address for a Prometheus metrics page and `/healthz`, for example `:9468`. Empty opens no port. | _(unset)_ |
+| `METRICS_LISTEN_ADDR` | Address for a Prometheus metrics page, `/healthz` and `/readyz`, for example `:9468`. Empty opens no port. | _(unset)_ |
 | `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs that port serves, such as `cert-converter,192.0.2.10`. Unset serves every `Host`. | _(unset)_ |
 
 `METRICS_LISTEN_ADDR` is a listen address, a host and a port or a port alone such as `:9468`. While it is unset or empty, cert-converter opens no port.
 
 - Leading and trailing spaces and invisible characters are removed, so `" :9468"` listens on `:9468`.
-- The address is bound at startup, before the first scan. An address that is malformed or already taken stops the container with one error naming `METRICS_LISTEN_ADDR`, and cert-converter never falls back to another address. Once bound, a `serving metrics and healthz` record gives the address.
+- The address is bound at startup, before the first scan. An address that is malformed or already taken stops the container with one error naming `METRICS_LISTEN_ADDR`, and cert-converter never falls back to another address. Once bound, a `serving metrics, healthz and readyz` record gives the address.
 - `ALLOWED_HOSTS` limits the `Host` names the listener serves. A request whose `Host` is not listed gets `403` with the code `host_not_allowed`, so a scraper or a prober must use a listed name. A request from the container itself passes, so the Docker health check needs no entry. An entry no `Host` can match, such as one with a scheme or a path, stops the container with an error naming `ALLOWED_HOSTS` and the entry's position.
-- The listener answers `GET /metrics` and `GET /healthz` with no login, so keep the port on your network. [Monitoring and alerts](monitoring.md) lists the series and what `/healthz` answers.
+- The listener answers `GET /metrics`, `GET /healthz` and `GET /readyz` with no login, so keep the port on your network. [Monitoring and alerts](monitoring.md) lists the series and what `/healthz` and `/readyz` answer.
 
 ## Logging
 

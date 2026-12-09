@@ -48,7 +48,7 @@ func TestStartOps_stopped_listener_names_the_setting_never_its_value(t *testing.
 	defer cancel()
 
 	before := listeningSockets(t)
-	wait, refusal := startOps(ctx, &config.Config{MetricsListenAddr: configured}, reg, http.NotFoundHandler())
+	wait, refusal := startOps(ctx, &config.Config{MetricsListenAddr: configured}, reg, http.NotFoundHandler(), &readiness{})
 	if refusal != nil {
 		t.Fatalf("precondition failed: startOps refused %q: %v", configured, refusal)
 	}

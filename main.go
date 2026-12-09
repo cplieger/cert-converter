@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -25,7 +26,7 @@ import (
 	"github.com/cplieger/cert-converter/internal/scancadence"
 	"github.com/cplieger/cert-converter/internal/watch"
 	"github.com/cplieger/go/health/v2"
-	"github.com/cplieger/go/httpserver/v2"
+	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/measure/v2"
 	"github.com/cplieger/go/slogx"
 )
@@ -49,12 +50,14 @@ func healthyAfterScan(r *process.ScanResult) bool {
 }
 
 // scanAndSetHealth runs one scan, reports its verdict to the record and the
-// metrics, and updates the health verdict.
-func scanAndSetHealth(ctx context.Context, scanner *process.Scanner, reporter *obs.Reporter, st *health.Status, polling bool) {
+// metrics, and updates the health verdict. It reports whether the scan
+// finished, a scan stopped at the entry budget included, and false when
+// shutdown interrupted it or it aborted at the scan level.
+func scanAndSetHealth(ctx context.Context, scanner *process.Scanner, reporter *obs.Reporter, st *health.Status, polling bool) bool {
 	result, err := scanner.Run(ctx)
 	if err != nil && process.IsShutdown(err) {
 		slog.Info("scan interrupted by shutdown", "reason", err)
-		return
+		return false
 	}
 	healthy := err == nil && healthyAfterScan(&result)
 	reporter.Report(ctx, &obs.Scan{Result: result, Err: err, Polling: polling, Healthy: healthy})
@@ -62,7 +65,21 @@ func scanAndSetHealth(ctx context.Context, scanner *process.Scanner, reporter *o
 		slog.Error("processing failed", "error", logtext.Path(err.Error()))
 	}
 	st.Set(healthy)
+	return err == nil
 }
+
+// scanCallback is the watcher's on-change callback: every scan reports its
+// verdict, and one that finished makes the app ready.
+func scanCallback(scanner *process.Scanner, reporter *obs.Reporter, st *health.Status, ready *readiness) func(context.Context, bool) {
+	return func(ctx context.Context, polling bool) {
+		if scanAndSetHealth(ctx, scanner, reporter, st, polling) {
+			ready.scanned.Store(true)
+		}
+	}
+}
+
+// watchCallback is a seam: tests wrap it to hold a real start's scan.
+var watchCallback = scanCallback
 
 // --- Metrics ---
 
@@ -78,8 +95,10 @@ func newMetrics(fallback time.Duration) (*measure.Registry, *obs.Reporter) {
 }
 
 // opsRefusal is startOps' refusal: the setting to fix, the one-based positions
-// of its rejected entries if it is a list, and a fixed reason. It never holds
-// the configured value or the library's error text, which quotes the address.
+// of its rejected entries if it is a list, and a reason. A bind failure's
+// reason is ListenOps' error text, which httpserver/v3 builds from the setting
+// name and a fixed reason; TestRun_ops_refusal_names_the_setting_never_its_value
+// fails if a pin bump makes it quote the configured address.
 type opsRefusal struct {
 	setting   string
 	reason    string
@@ -95,24 +114,10 @@ func (r *opsRefusal) logAttrs() []any {
 	return append(attrs, "reason", r.reason)
 }
 
-// listenReason classifies a failed bind of METRICS_LISTEN_ADDR as fixed text.
-func listenReason(err error) string {
-	var errno syscall.Errno
-	switch {
-	case errors.Is(err, context.Canceled):
-		return "shutdown began before the listener bound"
-	case errors.As(err, &errno):
-		// The kernel's own fixed text, such as "address already in use".
-		return errno.Error()
-	default:
-		return "the value is not a host:port address this host can resolve"
-	}
-}
-
-// startOps binds the ops listener and serves reg's page and healthz on it until
-// ctx ends; wait blocks until the server has shut down. An empty
+// startOps binds the ops listener and serves reg's page, healthz and readyz on
+// it until ctx ends; wait blocks until the server has shut down. An empty
 // METRICS_LISTEN_ADDR opens no listener and checks no ALLOWED_HOSTS entry.
-func startOps(ctx context.Context, cfg *config.Config, reg *measure.Registry, healthz http.Handler) (wait func(), refusal *opsRefusal) {
+func startOps(ctx context.Context, cfg *config.Config, reg *measure.Registry, healthz, readyz http.Handler) (wait func(), refusal *opsRefusal) {
 	// Checked here with the parser ListenOps uses, because ListenOps' own error
 	// reports the positions only as text.
 	if _, invalid := httpserver.ParseHostList(cfg.AllowedHosts); cfg.MetricsListenAddr != "" && len(invalid) > 0 {
@@ -129,21 +134,23 @@ func startOps(ctx context.Context, cfg *config.Config, reg *measure.Registry, he
 	ops, err := httpserver.ListenOps(ctx, httpserver.OpsConfig{
 		Metrics:      reg.Handler(),
 		Healthz:      healthz,
+		Readyz:       readyz,
 		Setting:      "METRICS_LISTEN_ADDR",
 		Addr:         cfg.MetricsListenAddr,
 		HostsSetting: "ALLOWED_HOSTS",
 		Hosts:        cfg.AllowedHosts,
 	})
 	if err != nil {
-		return nil, &opsRefusal{setting: "METRICS_LISTEN_ADDR", reason: listenReason(err)}
+		return nil, &opsRefusal{setting: "METRICS_LISTEN_ADDR", reason: err.Error()}
 	}
 	if addr := ops.Addr(); addr != nil {
-		slog.Info("serving metrics and healthz", "address", logtext.Path(addr.String()))
+		slog.Info("serving metrics, healthz and readyz", "address", logtext.Path(addr.String()))
 	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		// The error names the bound address, never the configured string.
+		// TestStartOps_stopped_listener_names_the_setting_never_its_value pins
+		// that this error quotes no configured address.
 		if err := httpserver.RunWithOps(ctx, ops); err != nil {
 			slog.Error("ops listener stopped", "setting", "METRICS_LISTEN_ADDR", "error", logtext.Path(err.Error()))
 		}
@@ -173,6 +180,47 @@ func newHealthz(st *health.Status, fallback time.Duration) http.Handler {
 		health.Check{Signal: st, Reason: reasonScanFailed},
 		health.Check{Signal: st.Fresh(healthLease(fallback)), Reason: reasonStuck},
 	)
+}
+
+// --- Readiness ---
+
+// readiness is /readyz's verdict. The configuration and both volumes are
+// checked before the ops listener binds, so what is left to wait on is the
+// watcher's first scan that finishes, a budget stop included, which asserts
+// /output against /input. A scan that fails a conversion still counts:
+// /healthz owns that verdict. A closed shutdown makes it not ready for good,
+// and newOpsScope owns when that is; nil never closes.
+type readiness struct {
+	shutdown <-chan struct{}
+	scanned  atomic.Bool
+}
+
+// ServeHTTP answers 200 while ready and 503 otherwise, with no body.
+func (r *readiness) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.scanned.Load() || r.stopping() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+}
+
+// newOpsScope returns the context the ops listener serves under, its stop,
+// and the readiness it answers. The readiness closes with that context, at
+// ctx's end or at stop, so /readyz answers 503 before RunWithOps drains the
+// listener on any exit, a watcher lost with no signal included.
+func newOpsScope(ctx context.Context) (opsCtx context.Context, stop context.CancelFunc, ready *readiness) {
+	opsCtx, stop = context.WithCancel(ctx)
+	return opsCtx, stop, &readiness{shutdown: opsCtx.Done()}
+}
+
+// stopping reports whether shutdown has closed. Read on each request rather
+// than set from a callback, so no probe answered after the signal sees 200.
+func (r *readiness) stopping() bool {
+	select {
+	case <-r.shutdown:
+		return true
+	default:
+		return false
+	}
 }
 
 // healthMarkerPath is the file the watcher mirrors its verdict to and the health
@@ -337,13 +385,13 @@ func run() int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	opsCtx, stopOps, ready := newOpsScope(ctx)
 	drainOnShutdown(ctx, st)
 
 	// Bound before the first scan, so a typo stops the container at once instead
 	// of leaving it converting with no page.
 	reg, reporter := newMetrics(cfg.FallbackInterval)
-	opsCtx, stopOps := context.WithCancel(ctx)
-	waitOps, refusal := startOps(opsCtx, &cfg, reg, newHealthz(st, cfg.FallbackInterval))
+	waitOps, refusal := startOps(opsCtx, &cfg, reg, newHealthz(st, cfg.FallbackInterval), ready)
 	if refusal != nil {
 		stopOps()
 		slog.Error("cannot start the ops listener; refusing to start", append(refusal.logAttrs(),
@@ -380,14 +428,8 @@ func run() int {
 		MaxScanEntries: cfg.MaxScanEntries,
 	})
 
-	// runAndSetHealth adapts scanAndSetHealth to the watcher's on-change
-	// callback signature.
-	runAndSetHealth := func(ctx context.Context, polling bool) {
-		scanAndSetHealth(ctx, scanner, reporter, st, polling)
-	}
-
 	// No scan here: w.Run owns the first scan in both modes.
-	w := watch.New(requiredVolumes.Input, runAndSetHealth,
+	w := watch.New(requiredVolumes.Input, watchCallback(scanner, reporter, st, ready),
 		watch.WithDebounce(watchDebounce),
 		watch.WithFallback(cfg.FallbackInterval),
 		watch.WithNextScan(reporter.SetNextScan),
