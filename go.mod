@@ -17,10 +17,10 @@ require (
 )
 
 require (
-	github.com/cplieger/go/pathinside v1.2.0-dev.2 // indirect
+	github.com/cplieger/go/pathinside v1.2.0-dev.3 // indirect
 	github.com/cplieger/go/ssrf v1.1.0 // indirect
 	github.com/cplieger/go/urlform v1.3.0-dev.1 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
