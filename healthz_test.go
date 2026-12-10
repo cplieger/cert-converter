@@ -60,7 +60,7 @@ func TestStartOps_serves_healthz(t *testing.T) {
 	addr := freeAddr(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	reg, _ := newMetrics(0)
-	wait, refusal := startOps(ctx, &config.Config{MetricsListenAddr: addr}, reg, newHealthz(marker, config.FallbackInterval()))
+	wait, refusal := startOps(ctx, &config.Config{MetricsListenAddr: addr}, reg, newHealthz(marker, config.FallbackInterval()), &readiness{})
 	if refusal != nil {
 		cancel()
 		t.Fatalf("startOps(%s) = %+v", addr, refusal)
@@ -232,7 +232,7 @@ func TestStartOps_applies_ALLOWED_HOSTS(t *testing.T) {
 		t.Helper()
 		addr := freeAddr(t)
 		ctx, cancel := context.WithCancel(t.Context())
-		wait, refusal := startOps(ctx, &config.Config{MetricsListenAddr: addr, AllowedHosts: hosts}, reg, healthz)
+		wait, refusal := startOps(ctx, &config.Config{MetricsListenAddr: addr, AllowedHosts: hosts}, reg, healthz, &readiness{})
 		if refusal != nil {
 			cancel()
 			t.Fatalf("startOps = %+v", refusal)
@@ -260,7 +260,7 @@ func TestStartOps_applies_ALLOWED_HOSTS(t *testing.T) {
 	if code, body := status([]string{"cert-converter"}, "attacker.example"); code != http.StatusForbidden || !strings.Contains(body, "host_not_allowed") {
 		t.Errorf("an unlisted Host answered %d %q, want 403 host_not_allowed", code, body)
 	}
-	_, refusal := startOps(t.Context(), &config.Config{MetricsListenAddr: freeAddr(t), AllowedHosts: []string{"http://bad"}}, reg, healthz)
+	_, refusal := startOps(t.Context(), &config.Config{MetricsListenAddr: freeAddr(t), AllowedHosts: []string{"http://bad"}}, reg, healthz, &readiness{})
 	if refusal == nil || refusal.setting != "ALLOWED_HOSTS" {
 		t.Errorf("a malformed entry gave %+v, want a refusal naming ALLOWED_HOSTS", refusal)
 	}

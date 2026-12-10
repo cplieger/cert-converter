@@ -4,7 +4,7 @@ This page covers what cert-converter exposes, how it treats the files it reads, 
 
 ## What it exposes
 
-cert-converter reads certificate sources from one mounted folder and writes converted files to another. It has no network listener unless `METRICS_LISTEN_ADDR` is set. That listener serves only `/metrics` and `/healthz`, has no login, and belongs on a private network. It runs as a non-root user on a distroless base with no shell or package manager. Keep the `/input` mount read-only, as the quick start does.
+cert-converter reads certificate sources from one mounted folder and writes converted files to another. It has no network listener unless `METRICS_LISTEN_ADDR` is set. That listener serves only `/metrics`, `/healthz` and `/readyz`, has no login, and belongs on a private network. It runs as a non-root user on a distroless base with no shell or package manager. Keep the `/input` mount read-only, as the quick start does.
 
 ## How it reads input
 

@@ -33,7 +33,7 @@ func testReporter() *obs.Reporter {
 }
 
 // TestStartMetrics_logs_strays_but_not_scrapes pins the listener's access log: a
-// scrape or a /healthz probe repeats one standing state, so it logs at Debug and
+// scrape or a /healthz or /readyz probe repeats one standing state, so it logs at Debug and
 // never fills the INFO log, while a request for any other path is one INFO
 // event an operator can see. Serial: it swaps slog.Default().
 func TestStartMetrics_logs_strays_but_not_scrapes(t *testing.T) {
@@ -41,16 +41,16 @@ func TestStartMetrics_logs_strays_but_not_scrapes(t *testing.T) {
 	addr := freeAddr(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	reg, _ := newMetrics(0)
-	wait, refusal := startOps(ctx, &config.Config{MetricsListenAddr: addr}, reg, http.NotFoundHandler())
+	wait, refusal := startOps(ctx, &config.Config{MetricsListenAddr: addr}, reg, http.NotFoundHandler(), &readiness{})
 	if refusal != nil {
 		cancel()
 		t.Fatalf("startOps(%s) = %+v", addr, refusal)
 	}
-	if !rec.HasAttr("serving metrics and healthz", "address", addr) {
+	if !rec.HasAttr("serving metrics, healthz and readyz", "address", addr) {
 		t.Errorf("startOps logged %v, want the bound address %s named once it is bound", rec.Messages(), addr)
 	}
 	client := &http.Client{Timeout: 5 * time.Second}
-	for _, path := range []string{"/metrics", "/healthz", "/stray"} {
+	for _, path := range []string{"/metrics", "/healthz", "/readyz", "/stray"} {
 		resp, err := client.Get("http://" + addr + path)
 		if err != nil {
 			cancel()
@@ -77,7 +77,7 @@ func TestStartMetrics_logs_strays_but_not_scrapes(t *testing.T) {
 		})
 	}
 	debug := slices.Sorted(slices.Values(lines[slog.LevelDebug]))
-	if got, want := debug, []string{"/healthz", "/metrics"}; !slices.Equal(got, want) {
+	if got, want := debug, []string{"/healthz", "/metrics", "/readyz"}; !slices.Equal(got, want) {
 		t.Errorf("Debug access lines = %q, want %q", got, want)
 	}
 	if got, want := lines[slog.LevelInfo], []string{"/stray"}; !slices.Equal(got, want) {
@@ -91,7 +91,7 @@ func TestStartMetrics_serves_the_page_on_GET(t *testing.T) {
 	addr := freeAddr(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	reg, _ := newMetrics(0)
-	wait, refusal := startOps(ctx, &config.Config{MetricsListenAddr: addr}, reg, http.NotFoundHandler())
+	wait, refusal := startOps(ctx, &config.Config{MetricsListenAddr: addr}, reg, http.NotFoundHandler(), &readiness{})
 	if refusal != nil {
 		cancel()
 		t.Fatalf("startOps(%s) = %+v", addr, refusal)
