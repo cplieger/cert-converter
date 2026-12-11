@@ -12,7 +12,7 @@ import (
 
 	"github.com/cplieger/cert-converter/internal/logtext"
 	"github.com/cplieger/cert-converter/internal/process"
-	"github.com/cplieger/go/measure/v2"
+	"github.com/cplieger/go/measure/v3"
 	"github.com/cplieger/go/textsafe"
 )
 
@@ -213,10 +213,10 @@ func (r *Reporter) SetNextScan(at time.Time) {
 // collectSources serves one series per source of the latest reported scan, so a
 // source that scan no longer holds leaves the page; before the first report it
 // serves none.
-func (r *Reporter) collectSources(_ context.Context, e *measure.Emitter) {
+func (r *Reporter) collectSources(_ context.Context, e *measure.Emitter) error {
 	sources := r.snapshot.Load()
 	if sources == nil {
-		return
+		return nil
 	}
 	for i := range *sources {
 		s := &(*sources)[i]
@@ -226,6 +226,7 @@ func (r *Reporter) collectSources(_ context.Context, e *measure.Emitter) {
 		e.EmitState(r.outcomeOf, s.Outcome.String(), label)
 		e.Emit(r.converted, unixOrZero(s.LastConverted), label)
 	}
+	return nil
 }
 
 func unixOrZero(at time.Time) float64 {

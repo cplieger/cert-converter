@@ -14,7 +14,7 @@ import (
 
 	"github.com/cplieger/cert-converter/internal/obs"
 	"github.com/cplieger/cert-converter/internal/process"
-	"github.com/cplieger/go/measure/v2"
+	"github.com/cplieger/go/measure/v3"
 	"github.com/cplieger/go/slogx/capture"
 )
 
