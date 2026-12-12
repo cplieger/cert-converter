@@ -39,7 +39,7 @@ const (
 	seriesOwn series = iota
 	// seriesSource is one outcome label of last_scan_sources.
 	seriesSource
-	// seriesCondition is the flag of the condition code it names (Codes).
+	// seriesCondition is the flag of the condition code it names (codes).
 	seriesCondition
 )
 
@@ -67,11 +67,11 @@ var fields = []struct {
 	{name: "aborted", of: func(s *Scan) int { return flag(s.Result.Outcome == process.OutcomeAborted) }},
 	{name: "budget_stopped", of: func(s *Scan) int { return flag(s.Result.Outcome == process.OutcomeBudgetStopped) }},
 	{name: "polling", of: func(s *Scan) int { return flag(s.Polling) }},
-	{name: CodeNoSources, of: func(s *Scan) int { return flag(s.Result.NoSources) }, series: seriesCondition},
-	{name: CodeAllExcluded, of: func(s *Scan) int { return flag(s.Result.AllExcluded) }, series: seriesCondition},
-	{name: CodeOrphanRemovalDisabled, of: func(s *Scan) int { return flag(s.Result.OrphanRemovalDisabled) }, series: seriesCondition},
-	{name: CodePreviousLayoutRetained, of: func(s *Scan) int { return flag(s.Result.PreviousLayoutRetained) }, series: seriesCondition},
-	{name: CodeCleanupDegraded, of: func(s *Scan) int { return flag(s.Result.CleanupDegraded) }, series: seriesCondition},
+	{name: codeNoSources, of: func(s *Scan) int { return flag(s.Result.NoSources) }, series: seriesCondition},
+	{name: codeAllExcluded, of: func(s *Scan) int { return flag(s.Result.AllExcluded) }, series: seriesCondition},
+	{name: codeOrphanRemovalDisabled, of: func(s *Scan) int { return flag(s.Result.OrphanRemovalDisabled) }, series: seriesCondition},
+	{name: codePreviousLayoutRetained, of: func(s *Scan) int { return flag(s.Result.PreviousLayoutRetained) }, series: seriesCondition},
+	{name: codeCleanupDegraded, of: func(s *Scan) int { return flag(s.Result.CleanupDegraded) }, series: seriesCondition},
 }
 
 func flag(b bool) int {
@@ -172,7 +172,7 @@ func newReporter(reg *measure.Registry, lease time.Duration) *Reporter {
 			measure.UnitSeconds, []string{"source"}),
 	}
 	reg.MustRegister(r.sources, r.found, r.unmatched, r.finished, r.outcome, r.mode, r.removed, r.deadline, r.succeeded,
-		r.next, measure.NewCollector(r.collectSources, r.outcomeOf, r.converted), ConditionCollector(Codes, r.Conditions))
+		r.next, measure.NewCollector(r.collectSources, r.outcomeOf, r.converted), conditionCollector(codes, r.conditions))
 	r.set(&Scan{}, 0)
 	start := reportClock()
 	r.renewDeadline(start)

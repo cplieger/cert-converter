@@ -17,7 +17,7 @@ import (
 )
 
 func TestCodesAreValid(t *testing.T) {
-	if err := Codes.Validate(); err != nil {
+	if err := codes.Validate(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -32,8 +32,8 @@ func TestCodesAreTheRecordsConditionFlags(t *testing.T) {
 			flags = append(flags, f.name)
 		}
 	}
-	if !slices.Equal(flags, Codes.Names()) {
-		t.Errorf("the record's condition fields are %v, want the codes %v in order", flags, Codes.Names())
+	if !slices.Equal(flags, codes.Names()) {
+		t.Errorf("the record's condition fields are %v, want the codes %v in order", flags, codes.Names())
 	}
 }
 
@@ -59,13 +59,13 @@ func cutCondition(key string) (string, bool) {
 
 func checkedConditions(t *testing.T, r *Reporter) map[string]time.Time {
 	t.Helper()
-	active, configured, err := r.Conditions(t.Context())
+	active, configured, err := r.conditions(t.Context())
 	if err != nil || configured != nil {
-		t.Fatalf("Conditions = configured %v, error %v; want nil, nil", configured, err)
+		t.Fatalf("conditions = configured %v, error %v; want nil, nil", configured, err)
 	}
 	since := map[string]time.Time{}
 	for _, c := range active {
-		if err := Codes.Check(c); err != nil {
+		if err := codes.Check(c); err != nil {
 			t.Error(err)
 		}
 		since[c.Code] = c.Since
@@ -84,10 +84,10 @@ func TestConditionsKeepWhenEachBegan(t *testing.T) {
 	reporter := newReporter(reg, time.Hour)
 
 	if got := checkedConditions(t, reporter); len(got) != 0 {
-		t.Errorf("before any scan Conditions = %v, want none", got)
+		t.Errorf("before any scan conditions = %v, want none", got)
 	}
 	zero := map[string]float64{}
-	for _, code := range Codes.Names() {
+	for _, code := range codes.Names() {
 		zero[code] = 0
 	}
 	if got := conditionSeries(t, reg); !maps.Equal(got, zero) {
@@ -104,21 +104,21 @@ func TestConditionsKeepWhenEachBegan(t *testing.T) {
 			name: "both begin", at: time.Minute + 700*time.Millisecond,
 			result: process.ScanResult{NoSources: true, CleanupDegraded: true},
 			want: map[string]time.Time{
-				CodeNoSources:       start.Add(time.Minute).UTC(),
-				CodeCleanupDegraded: start.Add(time.Minute).UTC(),
+				codeNoSources:       start.Add(time.Minute).UTC(),
+				codeCleanupDegraded: start.Add(time.Minute).UTC(),
 			},
 		},
 		{
 			name: "one clears", at: 2 * time.Minute,
 			result: process.ScanResult{NoSources: true},
-			want:   map[string]time.Time{CodeNoSources: start.Add(time.Minute).UTC()},
+			want:   map[string]time.Time{codeNoSources: start.Add(time.Minute).UTC()},
 		},
 		{
 			name: "it comes back", at: 3 * time.Minute,
 			result: process.ScanResult{NoSources: true, CleanupDegraded: true},
 			want: map[string]time.Time{
-				CodeNoSources:       start.Add(time.Minute).UTC(),
-				CodeCleanupDegraded: start.Add(3 * time.Minute).UTC(),
+				codeNoSources:       start.Add(time.Minute).UTC(),
+				codeCleanupDegraded: start.Add(3 * time.Minute).UTC(),
 			},
 		},
 	}
@@ -127,7 +127,7 @@ func TestConditionsKeepWhenEachBegan(t *testing.T) {
 		reporter.Report(t.Context(), &Scan{Result: step.result})
 		got := checkedConditions(t, reporter)
 		if !maps.Equal(got, step.want) {
-			t.Errorf("%s: Conditions began at %v, want %v", step.name, got, step.want)
+			t.Errorf("%s: conditions began at %v, want %v", step.name, got, step.want)
 		}
 		wantSeries := map[string]float64{}
 		for code := range zero {
@@ -150,8 +150,8 @@ func TestEveryConditionPassesCheck(t *testing.T) {
 	reporter.Report(t.Context(), &Scan{Result: process.ScanResult{
 		NoSources: true, AllExcluded: true, OrphanRemovalDisabled: true, PreviousLayoutRetained: true, CleanupDegraded: true,
 	}})
-	if got := checkedConditions(t, reporter); len(got) != len(Codes) {
-		t.Errorf("with every flag raised Conditions holds %d codes, want %d", len(got), len(Codes))
+	if got := checkedConditions(t, reporter); len(got) != len(codes) {
+		t.Errorf("with every flag raised conditions holds %d codes, want %d", len(got), len(codes))
 	}
 }
 
@@ -163,12 +163,12 @@ func TestConditionCollectorKeepsTheLastGoodRunOnAFailedRead(t *testing.T) {
 		if fail {
 			return nil, nil, errors.New("read failed")
 		}
-		return []health.Condition{{Code: CodeAllExcluded, Level: health.LevelWarning, Since: time.Unix(1_800_000_000, 0).UTC()}}, nil, nil
+		return []health.Condition{{Code: codeAllExcluded, Level: health.LevelWarning, Since: time.Unix(1_800_000_000, 0).UTC()}}, nil, nil
 	}
 	reg := measure.NewRegistry("cert_converter")
-	reg.MustRegister(ConditionCollector(Codes, read))
+	reg.MustRegister(conditionCollector(codes, read))
 	first := conditionSeries(t, reg)
-	if first[CodeAllExcluded] != 1 || len(first) != len(Codes) {
+	if first[codeAllExcluded] != 1 || len(first) != len(codes) {
 		t.Fatalf("the family serves %v, want every code with all_excluded at 1", first)
 	}
 	fail = true

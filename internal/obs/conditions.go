@@ -11,43 +11,43 @@ import (
 // The condition codes. Each is also the name of the end-of-scan record field
 // that carries its flag, so the log rules and the metric rules read one name.
 const (
-	CodeNoSources              = "no_sources"
-	CodeAllExcluded            = "all_excluded"
-	CodeOrphanRemovalDisabled  = "orphan_removal_disabled"
-	CodePreviousLayoutRetained = "previous_layout_retained"
-	CodeCleanupDegraded        = "cleanup_degraded"
+	codeNoSources              = "no_sources"
+	codeAllExcluded            = "all_excluded"
+	codeOrphanRemovalDisabled  = "orphan_removal_disabled"
+	codePreviousLayoutRetained = "previous_layout_retained"
+	codeCleanupDegraded        = "cleanup_degraded"
 )
 
-// Codes is cert-converter's closed list of condition codes, the one list the
+// codes is cert-converter's closed list of condition codes, the one list the
 // condition family seeds and the derive tests check against.
-var Codes = health.Codes{
+var codes = health.Codes{
 	{
-		Name: CodeNoSources, Level: health.LevelWarning,
+		Name: codeNoSources, Level: health.LevelWarning,
 		Meaning: "A complete scan found no certificate source under /input to convert.",
 	},
 	{
-		Name: CodeAllExcluded, Level: health.LevelWarning,
+		Name: codeAllExcluded, Level: health.LevelWarning,
 		Meaning: "A complete scan found that INPUT_EXCLUDE_PATHS covers every certificate source under /input.",
 	},
 	{
-		Name: CodeOrphanRemovalDisabled, Level: health.LevelWarning,
+		Name: codeOrphanRemovalDisabled, Level: health.LevelWarning,
 		Meaning: "The scan could not prove any /output artifact orphaned, so it removed none.",
 	},
 	{
-		Name: CodePreviousLayoutRetained, Level: health.LevelWarning,
+		Name: codePreviousLayoutRetained, Level: health.LevelWarning,
 		Meaning: "A sync scan kept artifacts laid out for the other OUTPUT_LAYOUT.",
 	},
 	{
-		Name: CodeCleanupDegraded, Level: health.LevelWarning,
+		Name: codeCleanupDegraded, Level: health.LevelWarning,
 		Meaning: "The latest sweep of stale /output temporary files could not remove or inspect some of them.",
 	},
 }
 
-// ConditionCollector serves the <prefix>_condition{code, id} family from read
-// at scrape time, every code in codes seeded at 0. A read error serves the
+// conditionCollector serves the <prefix>_condition{code, id} family from read
+// at scrape time, every code in list seeded at 0. A read error serves the
 // last good run again. Call it once per registry: its desc belongs to the
 // collector it returns.
-func ConditionCollector(codes health.Codes, read func(context.Context) ([]health.Condition, map[string][]string, error)) *measure.Collector {
+func conditionCollector(list health.Codes, read func(context.Context) ([]health.Condition, map[string][]string, error)) *measure.Collector {
 	conditionDesc := measure.NewGaugeDesc("condition",
 		"1 while the condition with this code and instance id is active, 0 otherwise.",
 		measure.UnitNone, []string{"code", "id"})
@@ -56,7 +56,7 @@ func ConditionCollector(codes health.Codes, read func(context.Context) ([]health
 		if err != nil {
 			return err
 		}
-		for _, s := range codes.Series(active, configured) {
+		for _, s := range list.Series(active, configured) {
 			v := 0.0
 			if s.Active {
 				v = 1
@@ -67,14 +67,14 @@ func ConditionCollector(codes health.Codes, read func(context.Context) ([]health
 	}, conditionDesc)
 }
 
-// Conditions derives the conditions the latest reported scan holds, in Codes
+// conditions derives the conditions the latest reported scan holds, in codes
 // order, each since the end of the first scan of its unbroken run in this
 // process. Before the first report it returns none. No code has a subject, so
 // the configured map is nil, and it never fails.
-func (r *Reporter) Conditions(context.Context) ([]health.Condition, map[string][]string, error) {
+func (r *Reporter) conditions(context.Context) ([]health.Condition, map[string][]string, error) {
 	since := r.began()
 	var active []health.Condition
-	for _, c := range Codes {
+	for _, c := range codes {
 		if at, ok := since[c.Name]; ok {
 			active = append(active, health.Condition{Code: c.Name, Level: c.Level, Since: at})
 		}

@@ -157,7 +157,7 @@ func TestReportSetsEverySeriesFromTheRecord(t *testing.T) {
 	for _, outcome := range []string{"converted", "unchanged", "orphan", "unreadable", "unresolved", "vanished", "unwritable", "collided", "excluded", "ignored", "failed"} {
 		want["cert_converter_last_scan_sources{outcome="+outcome+"}"] = num(outcome)
 	}
-	for _, code := range Codes.Names() {
+	for _, code := range codes.Names() {
 		want["cert_converter_condition{code="+code+"}{id=}"] = num(code)
 	}
 	for key, w := range want {
