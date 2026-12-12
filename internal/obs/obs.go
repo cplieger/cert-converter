@@ -18,7 +18,8 @@ import (
 
 // recordMessage is the end-of-scan record's message. The shipped log rules select
 // the record by it and read its fields by name, so both are the record's contract
-// (TestLogQLRulesUnwrapNumericRecordFields).
+// (TestLogQLRules in package main checks the fields they unwrap, and
+// TestLogQLStateRulesSelectTheRecordByItsMessage that each state rule's filter is it).
 const recordMessage = "scan complete"
 
 // Scan is one finished scan: the scanner's verdict, the error it ended with,
@@ -128,19 +129,29 @@ var (
 )
 
 // New builds the registry the metrics listener serves, with build_info set for
-// version and the scan series on it. lease is the gap the scan deadline allows
-// after the start and after each healthy scan.
+// version, the scan series and the condition family on it. lease is the gap
+// the scan deadline allows after the start and after each healthy scan.
 func New(version string, lease time.Duration) (*measure.Registry, *Reporter) {
+	return newRegistry(version, lease, func(r *Reporter) conditionRead { return r.conditions })
+}
+
+// newRegistry is New with the condition family served from readOf(reporter),
+// so the alert-rule test can serve the family from the read CheckPromQL passes
+// to Build, which the kit records at scrape time.
+func newRegistry(version string, lease time.Duration, readOf func(*Reporter) conditionRead) (*measure.Registry, *Reporter) {
 	reg := measure.NewRegistry("cert_converter")
 	buildInfo := measure.NewLabeledGauge("build_info",
 		"Always 1; the version label is the cert-converter release this process runs.", measure.UnitNone, []string{"version"})
 	reg.MustRegister(buildInfo)
 	buildInfo.Set(1, version)
-	return reg, newReporter(reg, lease)
+	r := newReporter(reg, lease)
+	reg.MustRegister(conditionCollector(codes, readOf(r)))
+	return reg, r
 }
 
-// newReporter registers the scan metrics on reg and seeds every label value at
-// 0, so a rule sees each series from the first scrape.
+// newReporter registers the scan metrics on reg, the condition family aside,
+// and seeds every label value at 0, so a rule sees each series from the first
+// scrape.
 func newReporter(reg *measure.Registry, lease time.Duration) *Reporter {
 	r := &Reporter{
 		lease: lease,
@@ -172,7 +183,7 @@ func newReporter(reg *measure.Registry, lease time.Duration) *Reporter {
 			measure.UnitSeconds, []string{"source"}),
 	}
 	reg.MustRegister(r.sources, r.found, r.unmatched, r.finished, r.outcome, r.mode, r.removed, r.deadline, r.succeeded,
-		r.next, measure.NewCollector(r.collectSources, r.outcomeOf, r.converted), conditionCollector(codes, r.conditions))
+		r.next, measure.NewCollector(r.collectSources, r.outcomeOf, r.converted))
 	r.set(&Scan{}, 0)
 	start := reportClock()
 	r.renewDeadline(start)

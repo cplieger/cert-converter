@@ -82,6 +82,7 @@ func TestConditionsKeepWhenEachBegan(t *testing.T) {
 	pinClock(t, &now)
 	reg := measure.NewRegistry("cert_converter")
 	reporter := newReporter(reg, time.Hour)
+	reg.MustRegister(conditionCollector(codes, reporter.conditions))
 
 	if got := checkedConditions(t, reporter); len(got) != 0 {
 		t.Errorf("before any scan conditions = %v, want none", got)

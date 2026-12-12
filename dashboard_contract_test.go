@@ -14,6 +14,7 @@ import (
 
 	"github.com/cplieger/cert-converter/internal/obs"
 	"github.com/cplieger/cert-converter/internal/process"
+	"github.com/cplieger/go/apptest/alertrules"
 	"github.com/cplieger/go/measure/v3"
 	"github.com/cplieger/go/slogx/capture"
 )
@@ -22,6 +23,16 @@ const (
 	dashboardFile = "grafana-dashboard.json"
 	promqlRules   = "alerts/promql.yaml"
 )
+
+// ruleExprs returns each alert of a shipped rule file with its expression.
+func ruleExprs(t *testing.T, path string) map[string]string {
+	t.Helper()
+	rules := make(map[string]string)
+	for _, r := range alertrules.Load(t, path) {
+		rules[r.Alert] = strings.TrimSpace(r.Expr)
+	}
+	return rules
+}
 
 type dashQuery struct {
 	Spec struct {
