@@ -39,7 +39,7 @@ const (
 	seriesOwn series = iota
 	// seriesSource is one outcome label of last_scan_sources.
 	seriesSource
-	// seriesCondition is one condition label of the condition gauge.
+	// seriesCondition is the flag of the condition code it names (codes).
 	seriesCondition
 )
 
@@ -67,11 +67,11 @@ var fields = []struct {
 	{name: "aborted", of: func(s *Scan) int { return flag(s.Result.Outcome == process.OutcomeAborted) }},
 	{name: "budget_stopped", of: func(s *Scan) int { return flag(s.Result.Outcome == process.OutcomeBudgetStopped) }},
 	{name: "polling", of: func(s *Scan) int { return flag(s.Polling) }},
-	{name: "no_sources", of: func(s *Scan) int { return flag(s.Result.NoSources) }, series: seriesCondition},
-	{name: "all_excluded", of: func(s *Scan) int { return flag(s.Result.AllExcluded) }, series: seriesCondition},
-	{name: "orphan_removal_disabled", of: func(s *Scan) int { return flag(s.Result.OrphanRemovalDisabled) }, series: seriesCondition},
-	{name: "previous_layout_retained", of: func(s *Scan) int { return flag(s.Result.PreviousLayoutRetained) }, series: seriesCondition},
-	{name: "cleanup_degraded", of: func(s *Scan) int { return flag(s.Result.CleanupDegraded) }, series: seriesCondition},
+	{name: codeNoSources, of: func(s *Scan) int { return flag(s.Result.NoSources) }, series: seriesCondition},
+	{name: codeAllExcluded, of: func(s *Scan) int { return flag(s.Result.AllExcluded) }, series: seriesCondition},
+	{name: codeOrphanRemovalDisabled, of: func(s *Scan) int { return flag(s.Result.OrphanRemovalDisabled) }, series: seriesCondition},
+	{name: codePreviousLayoutRetained, of: func(s *Scan) int { return flag(s.Result.PreviousLayoutRetained) }, series: seriesCondition},
+	{name: codeCleanupDegraded, of: func(s *Scan) int { return flag(s.Result.CleanupDegraded) }, series: seriesCondition},
 }
 
 func flag(b bool) int {
@@ -100,6 +100,7 @@ func logRecord(ctx context.Context, scan *Scan) {
 // Reporter writes each scan's verdict to the record and the metrics in one call.
 type Reporter struct {
 	snapshot  atomic.Pointer[[]process.SourceState] // the latest reported scan's Sources
+	since     atomic.Pointer[map[string]time.Time]  // when each condition the latest reported scan holds began, by code
 	outcomeOf *measure.Desc
 	converted *measure.Desc
 	next      *measure.Gauge
@@ -109,7 +110,6 @@ type Reporter struct {
 	finished  *measure.Gauge
 	outcome   *measure.LabeledGauge
 	mode      *measure.LabeledGauge
-	condition *measure.LabeledGauge
 	removed   *measure.Counter
 	deadline  *measure.Gauge
 	succeeded *measure.Gauge
@@ -154,8 +154,6 @@ func newReporter(reg *measure.Registry, lease time.Duration) *Reporter {
 			"1 for how the last scan ended, 0 for the other outcomes.", measure.UnitNone, []string{outcomeLabel}),
 		mode: measure.NewLabeledGauge("change_detection_mode",
 			"1 for the change-detection mode the last scan ran in, 0 for the other.", measure.UnitNone, []string{"mode"}),
-		condition: measure.NewLabeledGauge("condition",
-			"1 while the last scan reported the standing condition, else 0.", measure.UnitNone, []string{"condition"}),
 		unmatched: measure.NewGauge("last_scan_unmatched_outputs",
 			"Output files the last scan found with no matching source and left in place. 0 when the scan did not compare /output with /input.", measure.UnitCount),
 		removed: measure.NewCounter("removed_artifacts_total",
@@ -173,8 +171,8 @@ func newReporter(reg *measure.Registry, lease time.Duration) *Reporter {
 			"Unix time the source was last converted, or 0 when it has no output. After a restart, the newest output file's modification time.",
 			measure.UnitSeconds, []string{"source"}),
 	}
-	reg.MustRegister(r.sources, r.found, r.unmatched, r.finished, r.outcome, r.mode, r.condition, r.removed, r.deadline, r.succeeded,
-		r.next, measure.NewCollector(r.collectSources, r.outcomeOf, r.converted))
+	reg.MustRegister(r.sources, r.found, r.unmatched, r.finished, r.outcome, r.mode, r.removed, r.deadline, r.succeeded,
+		r.next, measure.NewCollector(r.collectSources, r.outcomeOf, r.converted), conditionCollector(codes, r.conditions))
 	r.set(&Scan{}, 0)
 	start := reportClock()
 	r.renewDeadline(start)
@@ -189,14 +187,18 @@ func newReporter(reg *measure.Registry, lease time.Duration) *Reporter {
 	return r
 }
 
-// Report writes the end-of-scan record and sets the metrics from the same scan. A
-// scan shutdown cut short has no verdict, so the caller does not report it.
+// Report writes the end-of-scan record and sets the metrics and the conditions
+// from the same scan. A scan shutdown cut short has no verdict, so the caller
+// does not report it. Calls must not overlap: each carries the conditions'
+// start times on from the one before.
 func (r *Reporter) Report(ctx context.Context, scan *Scan) {
 	logRecord(ctx, scan)
 	now := reportClock()
 	r.set(scan, float64(now.Unix()))
 	sources := scan.Result.Sources
 	r.snapshot.Store(&sources)
+	since := standingSince(r.began(), scan, now)
+	r.since.Store(&since)
 	r.removed.Add(int64(scan.Result.Removed))
 	if scan.Healthy {
 		r.succeeded.Set(float64(now.Unix()))
@@ -247,9 +249,7 @@ func (r *Reporter) set(scan *Scan, finished float64) {
 		switch f.series {
 		case seriesSource:
 			r.sources.Set(float64(f.of(scan)), f.name)
-		case seriesCondition:
-			r.condition.Set(float64(f.of(scan)), f.name)
-		case seriesOwn:
+		case seriesOwn, seriesCondition:
 		}
 	}
 	r.found.Set(float64(scan.Result.Total))

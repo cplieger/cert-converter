@@ -26,13 +26,6 @@ cert_converter_last_scan_outcome{outcome="complete"} 0
 # TYPE cert_converter_change_detection_mode gauge
 cert_converter_change_detection_mode{mode="poll"} 1
 cert_converter_change_detection_mode{mode="watch"} 0
-# HELP cert_converter_condition 1 while the last scan reported the standing condition, else 0.
-# TYPE cert_converter_condition gauge
-cert_converter_condition{condition="all_excluded"} 0
-cert_converter_condition{condition="cleanup_degraded"} 1
-cert_converter_condition{condition="no_sources"} 1
-cert_converter_condition{condition="orphan_removal_disabled"} 1
-cert_converter_condition{condition="previous_layout_retained"} 0
 # HELP cert_converter_last_scan_sources_found Certificate sources the last scan found under /input.
 # TYPE cert_converter_last_scan_sources_found gauge
 cert_converter_last_scan_sources_found 91
@@ -75,3 +68,10 @@ cert_converter_source_outcome{outcome="vanished",source="b/two.pfx"} 0
 # TYPE cert_converter_source_last_conversion_timestamp_seconds gauge
 cert_converter_source_last_conversion_timestamp_seconds{source="a/one.crt"} 1800000000
 cert_converter_source_last_conversion_timestamp_seconds{source="b/two.pfx"} 0
+# HELP cert_converter_condition 1 while the condition with this code and instance id is active, 0 otherwise.
+# TYPE cert_converter_condition gauge
+cert_converter_condition{code="all_excluded",id=""} 0
+cert_converter_condition{code="cleanup_degraded",id=""} 1
+cert_converter_condition{code="no_sources",id=""} 1
+cert_converter_condition{code="orphan_removal_disabled",id=""} 1
+cert_converter_condition{code="previous_layout_retained",id=""} 0

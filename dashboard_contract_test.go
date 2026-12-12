@@ -822,12 +822,12 @@ var outputsMatchSpec = map[string]outputsMatchReason{
 	"10": {"cert_converter_last_scan_sources", `outcome="unwritable"`, "No: write refused", "yellow"},
 	"9":  {"cert_converter_last_scan_outcome", `outcome="budget_stopped"`, "No: input too large", "yellow"},
 	"8":  {"cert_converter_last_scan_sources", `outcome=~"unreadable|unresolved|vanished"`, "No: input unreadable", "yellow"},
-	"7":  {"cert_converter_condition", `condition="no_sources"`, "No: no certificates", "yellow"},
-	"6":  {"cert_converter_condition", `condition="all_excluded"`, "No: all excluded", "yellow"},
+	"7":  {"cert_converter_condition", `code="no_sources"`, "No: no certificates", "yellow"},
+	"6":  {"cert_converter_condition", `code="all_excluded"`, "No: all excluded", "yellow"},
 	"5":  {"cert_converter_last_scan_sources", `outcome="orphan"`, "No: key missing", "yellow"},
-	"4":  {"cert_converter_condition", `condition="orphan_removal_disabled"`, "No: old outputs kept", "yellow"},
+	"4":  {"cert_converter_condition", `code="orphan_removal_disabled"`, "No: old outputs kept", "yellow"},
 	"3":  {"cert_converter_last_scan_unmatched_outputs", "", "No: outputs without input", "yellow"},
-	"2":  {"cert_converter_condition", `condition="previous_layout_retained"`, "No: old layout kept", "yellow"},
+	"2":  {"cert_converter_condition", `code="previous_layout_retained"`, "No: old layout kept", "yellow"},
 	"1":  {"cert_converter_last_scan_sources", `outcome="ignored"`, "No: PFX input off", "yellow"},
 }
 
@@ -847,7 +847,7 @@ func TestDashboardOutputsMatchNamesEveryReason(t *testing.T) {
 		"cert_converter_last_scan_outcome":           "== bool 1",
 		"cert_converter_condition":                   "== bool 1",
 	}
-	operandRe := regexp.MustCompile(`\((\w+)\{instance="\$instance"(?:, ((?:outcome|condition)=~?"[^"]*"))?\} ((?:==|>) bool [01])\) \* (\d+)`)
+	operandRe := regexp.MustCompile(`\((\w+)\{instance="\$instance"(?:, ((?:outcome|code)=~?"[^"]*"))?\} ((?:==|>) bool [01])\) \* (\d+)`)
 	operands := operandRe.FindAllStringSubmatch(expr, -1)
 	if n := strings.Count(expr, " bool "); len(operands) != n {
 		t.Errorf("read %d reasons of the %d bool comparisons in %s", len(operands), n, expr)
@@ -891,7 +891,7 @@ func TestDashboardOutputsMatchNamesEveryReason(t *testing.T) {
 			read[v] = true
 		}
 	}
-	ruleValueRe := regexp.MustCompile(`(?:outcome|condition)=~?"([^"]+)"`)
+	ruleValueRe := regexp.MustCompile(`(?:outcome|code)=~?"([^"]+)"`)
 	for name, rule := range ruleExprs(t, promqlRules) {
 		for _, m := range ruleValueRe.FindAllStringSubmatch(rule, -1) {
 			for v := range strings.SplitSeq(m[1], "|") {
