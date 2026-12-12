@@ -30,7 +30,7 @@ type logqlRule struct {
 var (
 	unwrapRe = regexp.MustCompile(`\| unwrap (\w+)`)
 	rangeRe  = regexp.MustCompile(`\[(\d+)h\]`)
-	filterRe = regexp.MustCompile("\\|= `([^`]+)`")
+	filterRe = regexp.MustCompile("\\|([=~]) `([^`]+)`")
 )
 
 func readLogQLRules(t *testing.T) []logqlRule {
@@ -112,14 +112,19 @@ func parseLogfmt(t *testing.T, line string) map[string]string {
 	return fields
 }
 
-// TestLogQLStateRulesSelectTheRecordByItsMessage keeps every state rule's
-// line filter on the record's whole message: CheckLogQL passes a looser
-// filter, such as `complete`, while it selects no other line of its pool.
+// TestLogQLStateRulesSelectTheRecordByItsMessage holds every state rule to
+// selecting lines by |= on the record's whole message: CheckLogQL passes a
+// looser filter, such as `complete`, a |~ regex or none, while it selects no
+// other line of its pool.
 func TestLogQLStateRulesSelectTheRecordByItsMessage(t *testing.T) {
 	for _, rule := range stateRules(t) {
-		for _, m := range filterRe.FindAllStringSubmatch(rule.expr, -1) {
-			if m[1] != recordMessage {
-				t.Errorf("%s filters on %q, want the record's message %q", rule.name, m[1], recordMessage)
+		filters := filterRe.FindAllStringSubmatch(rule.expr, -1)
+		if len(filters) == 0 {
+			t.Errorf("%s selects the record by no line filter, want |= %q", rule.name, recordMessage)
+		}
+		for _, m := range filters {
+			if m[1] != "=" || m[2] != recordMessage {
+				t.Errorf("%s filters with |%s %q, want |= the record's message %q", rule.name, m[1], m[2], recordMessage)
 			}
 		}
 	}

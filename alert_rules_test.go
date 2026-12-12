@@ -70,7 +70,7 @@ func TestLogQLRules(t *testing.T) {
 		reportWatchExit(t.Context(), &watch.LostError{Cause: "the fsnotify events channel closed"})
 	})
 	if len(exit) != 1 {
-		t.Fatalf("reportWatchExit logged %q, want one line", exit)
+		t.Errorf("reportWatchExit logged %q, want one line", exit)
 	}
 	lines = append(lines, exit...)
 	for _, out := range refusalOutputs(t) {

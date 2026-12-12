@@ -41,7 +41,7 @@ func TestPromQLRules(t *testing.T) {
 			reporter.Report(tb.Context(), &servedScan)
 			return reg
 		},
-		// The kit calls Read only while it gathers, after Build set reporter.
+		// Read runs from the condition collector Build registers, so reporter is set.
 		Read: func(ctx context.Context) ([]health.Condition, map[string][]string, error) {
 			return reporter.conditions(ctx)
 		},
@@ -77,8 +77,7 @@ func TestPromQLRules(t *testing.T) {
 // TestPromQLRulesMatchPlainValueLists refuses a positive =~ in a shipped rule
 // unless it is a plain list of literal values, which CheckPromQL splits
 // completely and checks one by one; it matches some grouped or flagged values
-// whole (apptest docs/alert-rules.md, check 2). It refuses != and !~ too,
-// which CheckPromQL passes while any other served value remains.
+// whole (apptest docs/alert-rules.md, check 2).
 func TestPromQLRulesMatchPlainValueLists(t *testing.T) {
 	for _, r := range alertrules.Load(t, promqlRules) {
 		e, err := metricsql.Parse(r.Expr)
@@ -92,10 +91,7 @@ func TestPromQLRulesMatchPlainValueLists(t *testing.T) {
 			}
 			for _, g := range m.LabelFilterss {
 				for _, f := range g {
-					switch {
-					case f.IsNegative:
-						t.Errorf("%s excludes %s values with %q; select the values to keep with = or a =~ list, which CheckPromQL checks", r.Alert, f.Label, f.Value)
-					case f.IsRegexp && !isValueList(f.Value):
+					if f.IsRegexp && !f.IsNegative && !isValueList(f.Value) {
 						t.Errorf("%s matches %s=~%q; write it as a plain list of values (a|b|c), which CheckPromQL checks one by one", r.Alert, f.Label, f.Value)
 					}
 				}

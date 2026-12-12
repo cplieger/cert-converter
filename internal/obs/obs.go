@@ -18,7 +18,8 @@ import (
 
 // recordMessage is the end-of-scan record's message. The shipped log rules select
 // the record by it and read its fields by name, so both are the record's contract
-// (TestLogQLRules in package main).
+// (TestLogQLRules in package main checks the fields they unwrap, and
+// TestLogQLStateRulesSelectTheRecordByItsMessage that each state rule's filter is it).
 const recordMessage = "scan complete"
 
 // Scan is one finished scan: the scanner's verdict, the error it ended with,
@@ -135,7 +136,8 @@ func New(version string, lease time.Duration) (*measure.Registry, *Reporter) {
 }
 
 // newRegistry is New with the condition family served from readOf(reporter),
-// so the alert-rule test can record the read the family makes at scrape time.
+// so the alert-rule test can serve the family from the read CheckPromQL passes
+// to Build, which the kit records at scrape time.
 func newRegistry(version string, lease time.Duration, readOf func(*Reporter) conditionRead) (*measure.Registry, *Reporter) {
 	reg := measure.NewRegistry("cert_converter")
 	buildInfo := measure.NewLabeledGauge("build_info",
