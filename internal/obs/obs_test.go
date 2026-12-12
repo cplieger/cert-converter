@@ -103,6 +103,7 @@ func TestReportSetsEverySeriesFromTheRecord(t *testing.T) {
 	pinClock(t, &at)
 	reg := measure.NewRegistry("cert_converter")
 	reporter := newReporter(reg, lease)
+	reg.MustRegister(conditionCollector(codes, reporter.conditions))
 
 	scan := Scan{Polling: true, Result: process.ScanResult{
 		Total: 9, Converted: 1, Unchanged: 2, Orphan: 3, Unreadable: 4, Unresolved: 5, Vanished: 6,

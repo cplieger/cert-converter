@@ -43,11 +43,15 @@ var codes = health.Codes{
 	},
 }
 
+// conditionRead is the read the condition family makes at scrape time: the
+// active conditions, the configured subjects by code, and an error.
+type conditionRead func(context.Context) ([]health.Condition, map[string][]string, error)
+
 // conditionCollector serves the <prefix>_condition{code, id} family from read
 // at scrape time, every code in list seeded at 0. A read error serves the
 // last good run again. Call it once per registry: its desc belongs to the
 // collector it returns.
-func conditionCollector(list health.Codes, read func(context.Context) ([]health.Condition, map[string][]string, error)) *measure.Collector {
+func conditionCollector(list health.Codes, read conditionRead) *measure.Collector {
 	conditionDesc := measure.NewGaugeDesc("condition",
 		"1 while the condition with this code and instance id is active, 0 otherwise.",
 		measure.UnitNone, []string{"code", "id"})

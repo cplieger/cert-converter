@@ -1,72 +1,125 @@
 package main
 
 import (
-	"os"
-	"regexp"
+	"bytes"
+	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/cplieger/cert-converter/internal/obs"
+	"github.com/cplieger/cert-converter/internal/process"
 	"github.com/cplieger/cert-converter/internal/watch"
+	"github.com/cplieger/go/apptest/alertrules"
+	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/slogx/capture"
 )
 
-// logqlLineFilter returns the one backticked line filter of a LogQL event rule
-// in alerts/logql.yaml, compiled as Loki compiles it (RE2).
-func logqlLineFilter(t *testing.T, alert string) *regexp.Regexp {
+const logqlRules = "alerts/logql.yaml"
+
+// loggedLines returns the lines fn writes through slog's default logger,
+// rendered by the handler run installs.
+func loggedLines(t *testing.T, fn func()) []string {
 	t.Helper()
-	raw, err := os.ReadFile("alerts/logql.yaml")
-	if err != nil {
-		t.Fatalf("reading the shipped LogQL rules: %v", err)
-	}
-	_, rule, found := strings.Cut(string(raw), "- alert: "+alert+"\n")
-	if !found {
-		t.Fatalf("alerts/logql.yaml defines no %s rule", alert)
-	}
-	rule, _, _ = strings.Cut(rule, "for:")
-	m := regexp.MustCompile("\\|[=~] `([^`]+)`").FindAllStringSubmatch(rule, -1)
-	if len(m) != 1 {
-		t.Fatalf("%s has %d line filters, want exactly one", alert, len(m))
-	}
-	if strings.Contains(rule, "|= `") {
-		return regexp.MustCompile(regexp.QuoteMeta(m[0][1]))
-	}
-	return regexp.MustCompile(m[0][1])
+	var buf bytes.Buffer
+	handler, _ := slogx.NewHandler(slogx.Options{Output: &buf})
+	capture.SwapDefault(t, slog.New(handler))
+	fn()
+	return outputLines(buf.String())
 }
 
-// TestChangeDetectionDeadMatchesTheExitLine binds the event rule to the line
-// reportWatchExit writes: the process exits after it, so no record follows.
-func TestChangeDetectionDeadMatchesTheExitLine(t *testing.T) {
-	filter := logqlLineFilter(t, "CertConverterChangeDetectionDead")
-	logs := capture.Default(t)
-	reportWatchExit(t.Context(), &watch.LostError{Cause: "the fsnotify events channel closed"})
-	msgs := logs.Messages()
-	if len(msgs) != 1 || !filter.MatchString(msgs[0]) {
-		t.Errorf("reportWatchExit logged %q, want one line the rule's filter %q matches", msgs, filter)
+func outputLines(out string) []string {
+	var lines []string
+	for line := range strings.Lines(out) {
+		lines = append(lines, strings.TrimSuffix(line, "\n"))
 	}
+	return lines
 }
 
-// TestStartupRefusedMatchesEveryRefusal binds the startup-refusal rule to the
-// lines run writes before it exits 1: an invalid setting, a missing volume and a
-// METRICS_LISTEN_ADDR it cannot bind.
-func TestStartupRefusedMatchesEveryRefusal(t *testing.T) {
-	filter := logqlLineFilter(t, "CertConverterStartupRefused")
-	for name, out := range map[string]string{
+// refusalOutputs is run's stderr for each refusal it exits 1 on: an invalid
+// setting, a missing volume and a METRICS_LISTEN_ADDR it cannot bind.
+func refusalOutputs(t *testing.T) map[string]string {
+	t.Helper()
+	return map[string]string{
 		"invalid configuration": startupFailureOutput(t),
 		"missing volume":        missingVolumeOutput(t),
 		"metrics bind failure":  bindFailureOutput(t),
-	} {
+	}
+}
+
+// oneSided names the alerts that exist in one rule file only, with the alert
+// that covers the same problem in the other file.
+var oneSided = map[string]string{
+	"CertConverterStartupRefused":      "CertConverterDown",
+	"CertConverterChangeDetectionDead": "CertConverterDown",
+	"CertConverterDown":                "CertConverterScanStalled",
+}
+
+// TestLogQLRules holds alerts/logql.yaml to the lines the app writes: the
+// end-of-scan record of a complete and of an aborted scan, the line
+// reportWatchExit writes before the process exits, and each startup refusal.
+// Released makes dropping or renaming a shipped rule a decision written here.
+// Serial: it swaps slog.Default(), os.Args and os.Stderr.
+func TestLogQLRules(t *testing.T) {
+	_, reporter := newMetrics(0)
+	lines := loggedLines(t, func() {
+		reporter.Report(t.Context(), &obs.Scan{Healthy: true, Result: process.ScanResult{Total: 1, Converted: 1}})
+		reporter.Report(t.Context(), &obs.Scan{Result: process.ScanResult{Outcome: process.OutcomeAborted}, Err: errors.New("open input root")})
+	})
+	exit := loggedLines(t, func() {
+		reportWatchExit(t.Context(), &watch.LostError{Cause: "the fsnotify events channel closed"})
+	})
+	if len(exit) != 1 {
+		t.Fatalf("reportWatchExit logged %q, want one line", exit)
+	}
+	lines = append(lines, exit...)
+	for _, out := range refusalOutputs(t) {
+		lines = append(lines, outputLines(out)...)
+	}
+	// The log rules filter no code label, so Codes stays nil and a code filter is refused.
+	alertrules.CheckLogQL(t, "alerts", alertrules.LogQL{
+		Lines:       lines,
+		Alternative: true,
+		Unpaired:    oneSided,
+		Released: map[string]string{
+			"CertConverterConversionFailed":        "",
+			"CertConverterOutputNameCollision":     "",
+			"CertConverterOutputWriteRefused":      "",
+			"CertConverterScanAborted":             "",
+			"CertConverterInputTreeTooLarge":       "",
+			"CertConverterChangeDetectionDegraded": "",
+			"CertConverterInputPathUnreachable":    "",
+			"CertConverterNoCertificateSources":    "",
+			"CertConverterEverySourceExcluded":     "",
+			"CertConverterOutputCleanupDegraded":   "",
+			"CertConverterOrphanRemovalDisabled":   "",
+			"CertConverterPreviousLayoutRetained":  "",
+			"CertConverterScanStalled":             "",
+			"CertConverterChangeDetectionDead":     "",
+			"CertConverterStartupRefused":          "",
+			"CertConverterNoCertificatePairs":      "CertConverterNoCertificateSources",
+		},
+	})
+}
+
+// TestStartupRefusedMatchesEveryRefusal binds the startup-refusal rule to the
+// ERROR line run writes before each refusal it exits 1 on, which CheckLogQL
+// does not ask of every line.
+// Serial: it swaps slog.Default(), os.Args and os.Stderr.
+func TestStartupRefusedMatchesEveryRefusal(t *testing.T) {
+	for name, out := range refusalOutputs(t) {
 		var refusal string
 		for line := range strings.Lines(out) {
 			if strings.Contains(line, "level=ERROR") {
-				refusal = line
+				refusal = strings.TrimSuffix(line, "\n")
 			}
 		}
 		if refusal == "" {
 			t.Errorf("%s: run wrote no ERROR line; stderr %q", name, out)
 			continue
 		}
-		if !filter.MatchString(refusal) {
-			t.Errorf("%s: the refusal %q does not match the rule's filter %q", name, refusal, filter)
+		if !alertrules.Matches(t, logqlRules, "CertConverterStartupRefused", refusal) {
+			t.Errorf("%s: no pipeline of CertConverterStartupRefused selects the refusal %q", name, refusal)
 		}
 	}
 }

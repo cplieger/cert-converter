@@ -13,12 +13,13 @@ import (
 	"time"
 
 	"github.com/cplieger/cert-converter/internal/process"
+	"github.com/cplieger/go/apptest/alertrules"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx"
 )
 
-// logqlRule is one rule of alerts/logql.yaml, read as text: the repo carries no
-// YAML parser and the file's shape is fixed by its own header.
+// logqlRule is one rule of alerts/logql.yaml with the fields it unwraps and
+// its range in hours.
 type logqlRule struct {
 	name   string
 	expr   string
@@ -34,30 +35,17 @@ var (
 
 func readLogQLRules(t *testing.T) []logqlRule {
 	t.Helper()
-	raw, err := os.ReadFile("../../alerts/logql.yaml")
-	if err != nil {
-		t.Fatalf("reading the shipped LogQL rules: %v", err)
-	}
 	var rules []logqlRule
-	for _, block := range strings.Split(string(raw), "- alert: ")[1:] {
-		name, rest, _ := strings.Cut(block, "\n")
-		_, expr, found := strings.Cut(rest, "expr: |\n")
-		if !found {
-			t.Fatalf("%s has no block expr", name)
-		}
-		expr, _, _ = strings.Cut(expr, "for:")
-		rule := logqlRule{name: strings.TrimSpace(name), expr: expr}
-		for _, m := range unwrapRe.FindAllStringSubmatch(expr, -1) {
+	for _, r := range alertrules.Load(t, "../../alerts/logql.yaml") {
+		rule := logqlRule{name: r.Alert, expr: r.Expr}
+		for _, m := range unwrapRe.FindAllStringSubmatch(r.Expr, -1) {
 			rule.fields = append(rule.fields, m[1])
 		}
-		if m := rangeRe.FindStringSubmatch(expr); m != nil {
+		if m := rangeRe.FindStringSubmatch(r.Expr); m != nil {
 			hours, _ := strconv.Atoi(m[1])
 			rule.window = time.Duration(hours) * time.Hour
 		}
 		rules = append(rules, rule)
-	}
-	if len(rules) == 0 {
-		t.Fatal("alerts/logql.yaml defines no rule")
 	}
 	return rules
 }
@@ -124,33 +112,16 @@ func parseLogfmt(t *testing.T, line string) map[string]string {
 	return fields
 }
 
-// TestLogQLRulesUnwrapNumericRecordFields binds every LogQL state rule to the
-// record: each selects the record by its message and unwraps a field the record
-// carries as a number, so a renamed or dropped field fails here instead of
-// leaving a rule that never fires.
-func TestLogQLRulesUnwrapNumericRecordFields(t *testing.T) {
-	record := renderRecord(t, &Scan{Result: process.ScanResult{Total: 1, Converted: 1}})
-	if record["msg"] != recordMessage {
-		t.Fatalf("logRecord wrote msg=%q, want %q", record["msg"], recordMessage)
-	}
+// TestLogQLStateRulesSelectTheRecordByItsMessage keeps every state rule's
+// line filter on the record's whole message: CheckLogQL passes a looser
+// filter, such as `complete`, while it selects no other line of its pool.
+func TestLogQLStateRulesSelectTheRecordByItsMessage(t *testing.T) {
 	for _, rule := range stateRules(t) {
-		t.Run(rule.name, func(t *testing.T) {
-			for _, m := range filterRe.FindAllStringSubmatch(rule.expr, -1) {
-				if m[1] != recordMessage {
-					t.Errorf("%s filters on %q, want the record's message %q", rule.name, m[1], recordMessage)
-				}
+		for _, m := range filterRe.FindAllStringSubmatch(rule.expr, -1) {
+			if m[1] != recordMessage {
+				t.Errorf("%s filters on %q, want the record's message %q", rule.name, m[1], recordMessage)
 			}
-			for _, field := range rule.fields {
-				value, ok := record[field]
-				if !ok {
-					t.Errorf("%s unwraps %q, which the end-of-scan record does not carry", rule.name, field)
-					continue
-				}
-				if _, err := strconv.ParseFloat(value, 64); err != nil {
-					t.Errorf("%s unwraps %q, which the record carries as %q, not a number", rule.name, field, value)
-				}
-			}
-		})
+		}
 	}
 }
 
