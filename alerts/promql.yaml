@@ -107,7 +107,7 @@ groups:
             container unhealthy. Fix permissions for the UID in `user:`, and
             mount the certificate directory instead of a symlink to it.
       - alert: CertConverterNoCertificateSources
-        expr: cert_converter_condition{condition="no_sources"} == 1
+        expr: cert_converter_condition{code="no_sources"} == 1
         for: 0m
         labels:
           severity: warning
@@ -118,7 +118,7 @@ groups:
             bundle, so nothing is produced. Health is unaffected. Check the
             /input mount and the source file names.
       - alert: CertConverterEverySourceExcluded
-        expr: cert_converter_condition{condition="all_excluded"} == 1
+        expr: cert_converter_condition{code="all_excluded"} == 1
         for: 0m
         labels:
           severity: warning
@@ -129,7 +129,7 @@ groups:
             converted nothing and reported no failure. Narrow the exclusion list,
             or point /input at the certificates you want.
       - alert: CertConverterOutputCleanupDegraded
-        expr: cert_converter_condition{condition="cleanup_degraded"} == 1
+        expr: cert_converter_condition{code="cleanup_degraded"} == 1
         for: 0m
         labels:
           severity: warning
@@ -141,7 +141,7 @@ groups:
             unaffected. Check /output ownership and permissions for the UID in
             `user:`.
       - alert: CertConverterOrphanRemovalDisabled
-        expr: cert_converter_condition{condition="orphan_removal_disabled"} == 1
+        expr: cert_converter_condition{code="orphan_removal_disabled"} == 1
         for: 0m
         labels:
           severity: warning
@@ -153,7 +153,7 @@ groups:
             unaffected. The `orphan removal is disabled` log record's
             `remediation` field names the action.
       - alert: CertConverterPreviousLayoutRetained
-        expr: cert_converter_condition{condition="previous_layout_retained"} == 1
+        expr: cert_converter_condition{code="previous_layout_retained"} == 1
         for: 0m
         labels:
           severity: warning
