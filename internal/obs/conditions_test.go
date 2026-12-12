@@ -37,7 +37,7 @@ func TestCodesAreTheRecordsConditionFlags(t *testing.T) {
 	}
 }
 
-// conditionSeries is the served condition family, keyed as gathered keys it.
+// conditionSeries is the served condition family by code; a series with a non-empty id is left out.
 func conditionSeries(t *testing.T, reg *measure.Registry) map[string]float64 {
 	t.Helper()
 	out := map[string]float64{}
@@ -73,10 +73,6 @@ func checkedConditions(t *testing.T, r *Reporter) map[string]time.Time {
 	return since
 }
 
-// TestConditionsKeepWhenEachBegan pins the derive read and the family it
-// feeds: nothing active and every code at 0 before the first scan, then each
-// condition since the end of the first scan of its unbroken run, in UTC with
-// whole seconds, and a run that breaks starts again at its next report.
 // Serial: it swaps slog.Default().
 func TestConditionsKeepWhenEachBegan(t *testing.T) {
 	capture.SwapDefault(t, slog.New(slog.DiscardHandler))
@@ -147,8 +143,6 @@ func TestConditionsKeepWhenEachBegan(t *testing.T) {
 	}
 }
 
-// TestEveryConditionPassesCheck raises every flag at once, so each code's
-// derived condition goes through Check.
 // Serial: it swaps slog.Default().
 func TestEveryConditionPassesCheck(t *testing.T) {
 	capture.SwapDefault(t, slog.New(slog.DiscardHandler))
@@ -161,8 +155,7 @@ func TestEveryConditionPassesCheck(t *testing.T) {
 	}
 }
 
-// TestConditionCollectorKeepsTheLastGoodRunOnAFailedRead pins that a read
-// error never resolves an active condition.
+// Serial: it swaps slog.Default().
 func TestConditionCollectorKeepsTheLastGoodRunOnAFailedRead(t *testing.T) {
 	capture.SwapDefault(t, slog.New(slog.DiscardHandler))
 	var fail bool
