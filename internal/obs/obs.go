@@ -128,7 +128,6 @@ var (
 	modes    = []string{"watch", "poll"}
 )
 
-// scanOutcomeNames is the outcome label's list on last_scan_outcome.
 func scanOutcomeNames() []string {
 	names := make([]string, len(outcomes))
 	for i, o := range outcomes {
