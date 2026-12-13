@@ -128,6 +128,27 @@ var (
 	modes    = []string{"watch", "poll"}
 )
 
+// scanOutcomeNames is the outcome label's list on last_scan_outcome.
+func scanOutcomeNames() []string {
+	names := make([]string, len(outcomes))
+	for i, o := range outcomes {
+		names[i] = o.String()
+	}
+	return names
+}
+
+// sourceOutcomes is the outcome label's list on last_scan_sources: the record
+// fields that set it.
+func sourceOutcomes() []string {
+	var names []string
+	for _, f := range fields {
+		if f.series == seriesSource {
+			names = append(names, f.name)
+		}
+	}
+	return names
+}
+
 // New builds the registry the metrics listener serves, with build_info set for
 // version, the scan series and the condition family on it. lease is the gap
 // the scan deadline allows after the start and after each healthy scan.
@@ -149,22 +170,24 @@ func newRegistry(version string, lease time.Duration, readOf func(*Reporter) con
 	return reg, r
 }
 
-// newReporter registers the scan metrics on reg, the condition family aside,
-// and seeds every label value at 0, so a rule sees each series from the first
-// scrape.
+// newReporter registers the scan metrics on reg, the condition family aside.
+// Each labeled gauge declares its label's values, so measure serves every one
+// at 0 from the first scrape.
 func newReporter(reg *measure.Registry, lease time.Duration) *Reporter {
 	r := &Reporter{
 		lease: lease,
 		sources: measure.NewLabeledGauge("last_scan_sources",
-			"Sources at each outcome in the last scan. A scan that did not cover the tree keeps each problem it could not prove gone.", measure.UnitCount, []string{outcomeLabel}),
+			"Sources at each outcome in the last scan. A scan that did not cover the tree keeps each problem it could not prove gone.", measure.UnitCount, []string{outcomeLabel},
+			measure.WithValues(outcomeLabel, sourceOutcomes()...)),
 		found: measure.NewGauge("last_scan_sources_found",
 			"Certificate sources the last scan found under /input.", measure.UnitCount),
 		finished: measure.NewGauge("last_scan_timestamp_seconds",
 			"Unix time the last scan ended, 0 before the first one.", measure.UnitSeconds),
 		outcome: measure.NewLabeledGauge("last_scan_outcome",
-			"1 for how the last scan ended, 0 for the other outcomes.", measure.UnitNone, []string{outcomeLabel}),
+			"1 for how the last scan ended, 0 for the other outcomes.", measure.UnitNone, []string{outcomeLabel},
+			measure.WithValues(outcomeLabel, scanOutcomeNames()...)),
 		mode: measure.NewLabeledGauge("change_detection_mode",
-			"1 for the change-detection mode the last scan ran in, 0 for the other.", measure.UnitNone, []string{"mode"}),
+			"1 for the change-detection mode the last scan ran in, 0 for the other.", measure.UnitNone, []string{"mode"}, measure.WithValues("mode", modes...)),
 		unmatched: measure.NewGauge("last_scan_unmatched_outputs",
 			"Output files the last scan found with no matching source and left in place. 0 when the scan did not compare /output with /input.", measure.UnitCount),
 		removed: measure.NewCounter("removed_artifacts_total",
@@ -184,17 +207,10 @@ func newReporter(reg *measure.Registry, lease time.Duration) *Reporter {
 	}
 	reg.MustRegister(r.sources, r.found, r.unmatched, r.finished, r.outcome, r.mode, r.removed, r.deadline, r.succeeded,
 		r.next, measure.NewCollector(r.collectSources, r.outcomeOf, r.converted))
-	r.set(&Scan{}, 0)
 	start := reportClock()
 	r.renewDeadline(start)
 	// The startup scan is the next guaranteed one, and it is due now.
 	r.SetNextScan(start)
-	for _, o := range outcomes {
-		r.outcome.Set(0, o.String())
-	}
-	for _, m := range modes {
-		r.mode.Set(0, m)
-	}
 	return r
 }
 

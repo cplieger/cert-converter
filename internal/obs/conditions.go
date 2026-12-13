@@ -54,7 +54,7 @@ type conditionRead func(context.Context) ([]health.Condition, map[string][]strin
 func conditionCollector(list health.Codes, read conditionRead) *measure.Collector {
 	conditionDesc := measure.NewGaugeDesc("condition",
 		"1 while the condition with this code and instance id is active, 0 otherwise.",
-		measure.UnitNone, []string{"code", "id"})
+		measure.UnitNone, []string{"code", "id"}, measure.WithValues("code", list.Names()...))
 	return measure.NewCollector(func(ctx context.Context, e *measure.Emitter) error {
 		active, configured, err := read(ctx)
 		if err != nil {

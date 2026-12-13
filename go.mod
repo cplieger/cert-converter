@@ -3,14 +3,13 @@ module github.com/cplieger/cert-converter
 go 1.27.5
 
 require (
-	github.com/VictoriaMetrics/metricsql v0.87.6
 	github.com/cplieger/go/apptest v1.0.0-dev.11
 	github.com/cplieger/go/envx/v3 v3.0.0-dev.13
 	github.com/cplieger/go/filesafe v1.3.0-dev.3
 	github.com/cplieger/go/health/v2 v2.1.0-dev.6
 	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.26
 	github.com/cplieger/go/masked v1.1.0-dev.3
-	github.com/cplieger/go/measure/v3 v3.0.0-dev.3
+	github.com/cplieger/go/measure/v3 v3.0.0-dev.5
 	github.com/cplieger/go/slogx v1.2.0-dev.4
 	github.com/cplieger/go/textsafe v1.2.0-dev.2
 	github.com/fsnotify/fsnotify v1.10.1
@@ -20,6 +19,7 @@ require (
 
 require (
 	github.com/VictoriaMetrics/metrics v1.45.0 // indirect
+	github.com/VictoriaMetrics/metricsql v0.87.6 // indirect
 	github.com/cplieger/go/errcode v1.0.0-dev.6 // indirect
 	github.com/cplieger/go/jsonx v1.2.0-dev.7 // indirect
 	github.com/cplieger/go/pathinside v1.2.0-dev.4 // indirect
