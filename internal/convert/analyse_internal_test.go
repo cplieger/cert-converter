@@ -142,6 +142,8 @@ func TestAnalyseAt_reports_every_input_defect_in_discovery_order(t *testing.T) {
 		switch o.Kind {
 		case ObsUnrelatedBlocksSkipped, ObsDuplicateCerts, ObsMultipleKeys, ObsUnusableKeyBlocksSkipped:
 			got = append(got, o.Kind)
+		default:
+			// Only the input-phase kinds are under test here.
 		}
 	}
 	want := []ObservationKind{ObsUnrelatedBlocksSkipped, ObsDuplicateCerts, ObsMultipleKeys, ObsUnusableKeyBlocksSkipped}

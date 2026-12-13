@@ -1553,6 +1553,8 @@ func (sw *scanWalk) readPair(ctx context.Context, rel, keyRel string) (pairInput
 			append(attrs, "source", logtext.Path(rel),
 				"error", logtext.Path(key.err.Error()), "remediation", inputPermRemediation)...)
 		return pairInputs{}, statusUnreadable
+	case verdictPresent, verdictAlias, verdictMismatch:
+		// The pair is read below, which settles what the key file holds.
 	}
 
 	certPEM, err := sw.src.readBounded(ctx, rel)
