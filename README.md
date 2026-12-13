@@ -128,10 +128,10 @@ cert-converter writes one `scan complete` record to its log after every scan. Se
 ## Documentation
 
 - [Configuration](docs/configuration.md) explains every setting, the two mounts and who can read the converted files.
-- [Output files](docs/output-files.md) covers output formats and layout, removing old output, the ownership record and file modes.
+- [Output files](docs/output-files.md) covers output formats, layout, cleanup, the ownership record and file modes.
 - [How cert-converter works](docs/how-it-works.md) covers watching, output naming, cleanup and health.
 - [Security](docs/hardening.md) covers hardening, input limits and what the image contains.
-- [Monitoring and alerts](docs/monitoring.md) lists the metrics, the dashboard, the log record and both alert rule files, and who tells you the container stopped.
+- [Monitoring and alerts](docs/monitoring.md) lists the metrics, the dashboard and both alert rule files, and links [Scan counts](docs/scan-counts.md) and [Alert details](docs/alert-reference.md).
 
 ## Credits
 
