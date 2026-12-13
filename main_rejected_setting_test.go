@@ -45,15 +45,15 @@ func TestDispatchArgs_names_a_rejected_argument_by_position_never_its_text(t *te
 	}
 }
 
-// runToOpsRefusal runs the watcher path with the ops settings given and returns
-// its exit code and stderr, where run's own logger writes; the refusal must
-// stop it.
-func runToOpsRefusal(t *testing.T, addr, hosts string) (code int, out string) {
+// runToOpsRefusal runs the watcher path with METRICS_LISTEN_ADDR set to addr
+// and returns its exit code and stderr, where run's own logger writes; the
+// refusal must stop it.
+func runToOpsRefusal(t *testing.T, addr string) (code int, out string) {
 	t.Helper()
 	t.Setenv("LOG_LEVEL", "info")
 	t.Setenv("PFX_PASSWORD", "test-password")
 	t.Setenv("METRICS_LISTEN_ADDR", addr)
-	t.Setenv("ALLOWED_HOSTS", hosts)
+	t.Setenv("ALLOWED_HOSTS", "")
 	capture.SwapDefault(t, slog.New(slog.DiscardHandler))
 	prevArgs, prevVolumes := os.Args, requiredVolumes
 	os.Args = []string{"cert-watcher", watchSubcommand}
@@ -69,7 +69,7 @@ func runToOpsRefusal(t *testing.T, addr, hosts string) (code int, out string) {
 		select {
 		case code = <-returned:
 		case <-time.After(10 * time.Second):
-			t.Error("run() did not return: it started the watcher instead of refusing the ops settings")
+			t.Error("run() did not return: it started the watcher instead of refusing METRICS_LISTEN_ADDR")
 		}
 	})
 	return code, out
@@ -79,18 +79,13 @@ func runToOpsRefusal(t *testing.T, addr, hosts string) (code int, out string) {
 // slog.Default() and the requiredVolumes seam.
 func TestRun_ops_refusal_names_the_setting_never_its_value(t *testing.T) {
 	for _, tc := range []struct {
-		name, addr, hosts string
-		want              []string
+		name, addr string
 	}{
-		{name: "an address that does not bind", addr: canary, want: []string{"setting=METRICS_LISTEN_ADDR"}},
-		{name: "an address with a port that does not resolve", addr: "127.0.0.1:" + canary, want: []string{"setting=METRICS_LISTEN_ADDR"}},
-		{
-			name: "a host entry no Host can match", addr: "127.0.0.1:0", hosts: "ok.example,http://" + canary + "/",
-			want: []string{"setting=ALLOWED_HOSTS", "positions=2"},
-		},
+		{name: "an address that does not bind", addr: canary},
+		{name: "an address with a port that does not resolve", addr: "127.0.0.1:" + canary},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, out := runToOpsRefusal(t, tc.addr, tc.hosts)
+			code, out := runToOpsRefusal(t, tc.addr)
 
 			if code != 1 {
 				t.Errorf("run() = %d, want 1 for refused ops settings; stderr %q", code, out)
@@ -98,10 +93,8 @@ func TestRun_ops_refusal_names_the_setting_never_its_value(t *testing.T) {
 			if !strings.Contains(out, "cannot start the ops listener") {
 				t.Fatalf("precondition failed: run() never reached the ops refusal; stderr %q", out)
 			}
-			for _, want := range tc.want {
-				if !strings.Contains(out, want) {
-					t.Errorf("the refusal does not carry %s; stderr %q", want, out)
-				}
+			if !strings.Contains(out, "setting=METRICS_LISTEN_ADDR") {
+				t.Errorf("the refusal does not name METRICS_LISTEN_ADDR; stderr %q", out)
 			}
 			if strings.Contains(out, canary) {
 				t.Errorf("stderr quotes the rejected value: %q", out)

@@ -94,54 +94,32 @@ func newMetrics(fallback time.Duration) (*measure.Registry, *obs.Reporter) {
 	return obs.New(version, healthLease(fallback))
 }
 
-// opsRefusal is startOps' refusal: the setting to fix, the one-based positions
-// of its rejected entries if it is a list, and a reason. A bind failure's
-// reason is ListenOps' error text, which httpserver/v3 builds from the setting
-// name and a fixed reason; TestRun_ops_refusal_names_the_setting_never_its_value
-// fails if a pin bump makes it quote the configured address.
-type opsRefusal struct {
-	setting   string
-	reason    string
-	positions []int
-}
-
-// logAttrs renders the refusal as log attributes.
-func (r *opsRefusal) logAttrs() []any {
-	attrs := []any{"setting", r.setting}
-	if len(r.positions) > 0 {
-		attrs = append(attrs, "positions", logtext.Positions(r.positions))
-	}
-	return append(attrs, "reason", r.reason)
-}
-
 // startOps binds the ops listener and serves reg's page, healthz and readyz on
 // it until ctx ends; wait blocks until the server has shut down. An empty
-// METRICS_LISTEN_ADDR opens no listener and checks no ALLOWED_HOSTS entry.
-func startOps(ctx context.Context, cfg *config.Config, reg *measure.Registry, healthz, readyz http.Handler) (wait func(), refusal *opsRefusal) {
-	// Checked here with the parser ListenOps uses, because ListenOps' own error
-	// reports the positions only as text.
-	if _, invalid := httpserver.ParseHostList(cfg.AllowedHosts); cfg.MetricsListenAddr != "" && len(invalid) > 0 {
-		positions := make([]int, len(invalid))
-		for i, idx := range invalid {
-			positions[i] = idx + 1
-		}
-		return nil, &opsRefusal{
-			setting:   "ALLOWED_HOSTS",
-			positions: positions,
-			reason:    "no Host can match the entry; give a bare host name or IP address, with no scheme, path or CIDR prefix",
+// METRICS_LISTEN_ADDR opens no listener and checks no ALLOWED_HOSTS entry. The
+// only refusal is a METRICS_LISTEN_ADDR that will not bind, and its error is
+// ListenOps' text, which httpserver/v3 builds from the setting name and a fixed
+// reason; TestRun_ops_refusal_names_the_setting_never_its_value fails if a pin
+// bump makes it quote the configured address.
+func startOps(ctx context.Context, cfg *config.Config, reg *measure.Registry, healthz, readyz http.Handler) (wait func(), err error) {
+	opsCfg := httpserver.OpsConfig{
+		Metrics: reg.Handler(),
+		Healthz: healthz,
+		Readyz:  readyz,
+		Setting: "METRICS_LISTEN_ADDR",
+		Addr:    cfg.MetricsListenAddr,
+	}
+	// Only an active policy is passed: ListenOps checks a HostPolicy's answer as
+	// an active one, so an unset list would refuse every Host but loopback
+	// instead of serving every Host as OpsConfig with no policy does.
+	if cfg.MetricsListenAddr != "" {
+		if hosts := hostPolicy(cfg.AllowedHosts); hosts.Active() {
+			opsCfg.HostPolicy = func() *httpserver.HostPolicy { return hosts }
 		}
 	}
-	ops, err := httpserver.ListenOps(ctx, httpserver.OpsConfig{
-		Metrics:      reg.Handler(),
-		Healthz:      healthz,
-		Readyz:       readyz,
-		Setting:      "METRICS_LISTEN_ADDR",
-		Addr:         cfg.MetricsListenAddr,
-		HostsSetting: "ALLOWED_HOSTS",
-		Hosts:        cfg.AllowedHosts,
-	})
+	ops, err := httpserver.ListenOps(ctx, opsCfg)
 	if err != nil {
-		return nil, &opsRefusal{setting: "METRICS_LISTEN_ADDR", reason: err.Error()}
+		return nil, err
 	}
 	if addr := ops.Addr(); addr != nil {
 		slog.Info("serving metrics, healthz and readyz", "address", logtext.Path(addr.String()))
@@ -156,6 +134,25 @@ func startOps(ctx context.Context, cfg *config.Config, reg *measure.Registry, he
 		}
 	}()
 	return func() { <-done }, nil
+}
+
+// hostPolicy is the ops listener's Host allowlist, parsed from ALLOWED_HOSTS
+// with loopback admitted. An entry no Host can match is dropped with one WARN
+// naming its one-based position, never its text, which can hold a pasted
+// credential; the other entries still apply, and a list left with none refuses
+// every Host but loopback.
+func hostPolicy(entries []string) *httpserver.HostPolicy {
+	policy, invalid := httpserver.ParseHostList(entries, httpserver.WithLoopbackExempt(true))
+	if len(invalid) > 0 {
+		positions := make([]int, len(invalid))
+		for i, idx := range invalid {
+			positions[i] = idx + 1
+		}
+		slog.Warn("ALLOWED_HOSTS contains entries no Host can match; ignoring them",
+			"positions", logtext.Positions(positions),
+			"remediation", "give each entry as a bare host name or IP address, with no scheme, path or CIDR prefix, such as the compose service name your scraper uses")
+	}
+	return policy
 }
 
 // --- Health ---
@@ -391,11 +388,12 @@ func run() int {
 	// Bound before the first scan, so a typo stops the container at once instead
 	// of leaving it converting with no page.
 	reg, reporter := newMetrics(cfg.FallbackInterval)
-	waitOps, refusal := startOps(opsCtx, &cfg, reg, newHealthz(st, cfg.FallbackInterval), ready)
-	if refusal != nil {
+	waitOps, err := startOps(opsCtx, &cfg, reg, newHealthz(st, cfg.FallbackInterval), ready)
+	if err != nil {
 		stopOps()
-		slog.Error("cannot start the ops listener; refusing to start", append(refusal.logAttrs(),
-			"remediation", "set METRICS_LISTEN_ADDR to a free address such as :9468 and ALLOWED_HOSTS to host names or IPs, or unset them")...)
+		slog.Error("cannot start the ops listener; refusing to start",
+			"setting", "METRICS_LISTEN_ADDR", "reason", err.Error(),
+			"remediation", "set METRICS_LISTEN_ADDR to a free address such as :9468, or unset it")
 		return 1
 	}
 	defer func() {
