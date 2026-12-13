@@ -6,20 +6,20 @@ This page describes how cert-converter finds certificates, notices renewals, nam
 
 A scan walks the whole `/input` tree. It pairs each `<name>.crt` with the `<name>.key` beside it, and once an input password is set it also picks up `<name>.pfx` and `<name>.p12` bundles. A `.crt` with no matching `.key` is skipped and reported, not treated as an error. Each input file is read once, and the same bytes feed both the conversion and the change check.
 
-Every path the scan meets gets one verdict, and the conversion, the collision check, the counts and the cleanup all read that verdict, so they never disagree about a path.
+Every path the scan meets gets one verdict. The conversion, the collision check, the counts and the cleanup all read that verdict, so they never disagree about a path.
 
 - A regular file, or a relative symlink to one inside `/input`, is present and is read under the link's own path.
 - A missing file, a relative symlink whose target does not exist inside `/input`, or a path through a file is absent, and counts as deleted.
 - A relative symlink to a folder inside `/input` is not followed, because the scan reaches that folder under its own path. A path through the link is not an input.
 - Anything else is unproven. That covers a symlink that leaves `/input`, loops or cannot be read, and an absolute symlink even when it names a path inside `/input`. It also covers a relative symlink that climbs out of `/input` and back in, and an unreadable file. A folder or other non-regular file at a certificate, key or bundle name is unproven too. An unproven path proves nothing about what lies at or behind it, so every input seen there keeps its claim and its outputs, and cleanup removes nothing that may come from it.
 
-Each PFX output holds the private key, the certificate and the chain of issuing certificates from its source, whether that source is a PEM pair or a bundle. RSA, ECDSA, Ed25519 and ML-DSA keys are all supported.
+Each PFX output holds the private key, the certificate and the chain of issuing certificates from its source. That source is a PEM pair or a bundle. RSA, ECDSA, Ed25519 and ML-DSA keys are all supported.
 
 ## Noticing renewals
 
 cert-converter watches `/input` for file changes and starts a scan about two seconds after the last change it sees. A full recheck also runs every `FALLBACK_SCAN_HOURS`, 6 hours by default, to catch any change the watcher missed on a network mount or after a remount. Whatever that setting says, a full recheck runs at least once every 24 hours.
 
-When no file watch can be set up, cert-converter falls back to polling with a full recheck on that cadence, and it keeps trying to return to watching. The usual cause is the host running out of inotify instances.
+When no file watch can be set up, cert-converter falls back to polling with a full recheck on that cadence. It keeps trying to return to watching. The usual cause is the host running out of inotify instances.
 
 ## Deciding what to rewrite
 
@@ -29,9 +29,9 @@ Each scan reads the file already at the output path and checks whether it is the
 
 By default an output is named after the certificate's own folder, not after the issuing CA's folder above it. Caddy, for example, keeps `<issuer>/<site>/<site>.crt`, and cert-converter writes `<site>/<site>.pfx`. Apps keep working when the issuer changes. `OUTPUT_LAYOUT=mirror` keeps the full path instead.
 
-When two inputs would produce the same output name, cert-converter converts neither and turns the container unhealthy. Picking one would publish one certificate under another's name, so it leaves the choice to you. [Configuration](configuration.md#output-formats-and-layout) has the details.
+When two inputs would produce the same output name, cert-converter converts neither and turns the container unhealthy. Picking one would publish one certificate under another's name, so it leaves the choice to you. [Output files](output-files.md#output-formats-and-layout) has the details.
 
-An input a scan has seen claim an output name keeps that claim while later scans cannot reach it. That happens behind an unreadable folder or a link the scan cannot follow, and past a stop at `MAX_SCAN_ENTRIES`. The claim ends when a scan reaches the input and finds it gone or no longer claiming the name, or when `INPUT_EXCLUDE_PATHS` covers it. The [ownership record](configuration.md#flat-ownership-record) keeps the claims across a restart.
+An input a scan has seen claim an output name keeps that claim while later scans cannot reach it. That happens behind an unreadable folder or a link the scan cannot follow, and past a stop at `MAX_SCAN_ENTRIES`. The claim ends when a scan reaches the input and finds it gone or no longer claiming the name, or when `INPUT_EXCLUDE_PATHS` covers it. The [ownership record](output-files.md#flat-ownership-record) keeps the claims across a restart.
 
 The collision clears once fewer than two claims are left, and the remaining input converts once a scan reaches it. An input out of reach, whether or not it ever collided, still blocks a new input that claims the same name.
 
