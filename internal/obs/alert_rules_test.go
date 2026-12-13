@@ -14,8 +14,6 @@ import (
 	"github.com/cplieger/go/slogx/capture"
 )
 
-const promqlRules = "../../alerts/promql.yaml"
-
 // servedScan serves a series of every family, so CheckPromQL checks the value
 // of every matcher a rule puts on a label without declared values, such as the
 // per-source families' source and outcome. It raises two conditions, so the
