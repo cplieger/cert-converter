@@ -77,8 +77,8 @@ type Config struct {
 	// empty means no listener. The composition root binds it and refuses to start
 	// when the bind fails, which is the whole of its validation.
 	MetricsListenAddr string
-	// AllowedHosts are ALLOWED_HOSTS' entries for the ops listener; none
-	// serves every Host.
+	// AllowedHosts are ALLOWED_HOSTS' entries for the ops listener; an unset
+	// list answers only the container's own requests.
 	AllowedHosts []string
 	// SecretFilePaths are the paths of the files that supplied PFX_PASSWORD and
 	// INPUT_PFX_PASSWORD, which the composition root has the walks skip.
@@ -172,7 +172,7 @@ func Load() (Config, error) {
 		MaxScanEntries:     maxScanEntries,
 		PasswordStatus:     pw.Status,
 		MetricsListenAddr:  httpserver.ListenAddr(os.Getenv("METRICS_LISTEN_ADDR"), ""),
-		AllowedHosts:       strings.Split(os.Getenv("ALLOWED_HOSTS"), ","),
+		AllowedHosts:       httpserver.SplitHostSetting(os.Getenv("ALLOWED_HOSTS")),
 	}, nil
 }
 

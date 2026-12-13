@@ -224,7 +224,8 @@ func TestHealthz_agrees_with_the_health_subcommand(t *testing.T) {
 }
 
 // TestStartOps_applies_ALLOWED_HOSTS pins that the list reaches the listener: an
-// unset list serves every Host, a set one refuses an unlisted Host with the
+// unset list refuses every Host but loopback with a host_not_allowed answer
+// naming ALLOWED_HOSTS, a set one refuses an unlisted Host with the
 // host_not_allowed code, and an entry no Host can match is dropped with one
 // WARN naming its position, never its text, while the listener starts with the
 // other entries. A list left with no usable entry refuses every Host but
@@ -270,8 +271,12 @@ func TestStartOps_applies_ALLOWED_HOSTS(t *testing.T) {
 
 	rec := capture.Default(t)
 	const warning = "ALLOWED_HOSTS contains entries no Host can match; ignoring them"
-	if code, _ := serve("")("anything.example"); code != http.StatusOK {
-		t.Errorf("an unset ALLOWED_HOSTS answered %d for a foreign Host, want 200", code)
+	unset := serve("")
+	if code, body := unset("anything.example"); !refused(code, body) || !strings.Contains(body, "ALLOWED_HOSTS") {
+		t.Errorf("an unset ALLOWED_HOSTS answered %d %q for a foreign Host, want 403 host_not_allowed naming ALLOWED_HOSTS", code, body)
+	}
+	if code, _ := unset(""); code != http.StatusOK {
+		t.Errorf("an unset ALLOWED_HOSTS answered %d for loopback, want 200", code)
 	}
 	listed := serve("cert-converter")
 	if code, _ := listed("cert-converter:9468"); code != http.StatusOK {

@@ -109,13 +109,9 @@ func startOps(ctx context.Context, cfg *config.Config, reg *measure.Registry, he
 		Setting: "METRICS_LISTEN_ADDR",
 		Addr:    cfg.MetricsListenAddr,
 	}
-	// Only an active policy is passed: ListenOps checks a HostPolicy's answer as
-	// an active one, so an unset list would refuse every Host but loopback
-	// instead of serving every Host as OpsConfig with no policy does.
 	if cfg.MetricsListenAddr != "" {
-		if hosts := hostPolicy(cfg.AllowedHosts); hosts.Active() {
-			opsCfg.HostPolicy = func() *httpserver.HostPolicy { return hosts }
-		}
+		hosts := hostPolicy(cfg.AllowedHosts)
+		opsCfg.HostPolicy = func() *httpserver.HostPolicy { return hosts }
 	}
 	ops, err := httpserver.ListenOps(ctx, opsCfg)
 	if err != nil {
@@ -137,15 +133,16 @@ func startOps(ctx context.Context, cfg *config.Config, reg *measure.Registry, he
 }
 
 // hostPolicy is the ops listener's Host allowlist, parsed from ALLOWED_HOSTS;
-// ListenOps admits a loopback request whatever the policy answers. An entry
-// no Host can match is dropped with one WARN naming its one-based position,
-// never its text, which can hold a pasted credential; the other entries still
-// apply, and a list left with none refuses every Host but loopback.
+// ListenOps admits a loopback request whatever the policy answers, and its 403
+// names ALLOWED_HOSTS. An entry no Host can match is dropped with one WARN
+// naming its one-based position, never its text, which can hold a pasted
+// credential; the other entries still apply. An unset list, like one left with
+// no usable entry, refuses every Host but loopback.
 func hostPolicy(entries []string) *httpserver.HostPolicy {
-	policy, invalid := httpserver.ParseHostList(entries)
-	if len(invalid) > 0 {
-		positions := make([]int, len(invalid))
-		for i, idx := range invalid {
+	policy, refused := httpserver.ParseHostSetting("ALLOWED_HOSTS", entries)
+	if len(refused.Setting) > 0 {
+		positions := make([]int, len(refused.Setting))
+		for i, idx := range refused.Setting {
 			positions[i] = idx + 1
 		}
 		slog.Warn("ALLOWED_HOSTS contains entries no Host can match; ignoring them",
