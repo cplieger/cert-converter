@@ -402,6 +402,35 @@ func TestReporterAfterARestart(t *testing.T) {
 	}
 }
 
+// TestFreshReporterServesEveryDeclaredValueAtZero pins the declared lists
+// against docs/monitoring.md's label table: a fresh reporter serves each listed
+// value at 0 and no other value.
+func TestFreshReporterServesEveryDeclaredValueAtZero(t *testing.T) {
+	reg := measure.NewRegistry("cert_converter")
+	newReporter(reg, time.Hour)
+	got := gathered(t, reg)
+
+	for family, values := range map[string][]string{
+		"cert_converter_last_scan_sources{outcome=":  {"converted", "unchanged", "orphan", "unreadable", "unresolved", "vanished", "unwritable", "collided", "excluded", "ignored", "failed"},
+		"cert_converter_last_scan_outcome{outcome=":  {"complete", "aborted", "budget_stopped"},
+		"cert_converter_change_detection_mode{mode=": {"watch", "poll"},
+	} {
+		want := make(map[string]bool, len(values))
+		for _, v := range values {
+			key := family + v + "}"
+			want[key] = true
+			if g, ok := got[key]; !ok || g != 0 {
+				t.Errorf("%s = %v (present %v), want 0", key, g, ok)
+			}
+		}
+		for key := range got {
+			if strings.HasPrefix(key, family) && !want[key] {
+				t.Errorf("a fresh reporter serves %s, which the documented list does not name", key)
+			}
+		}
+	}
+}
+
 // TestSetNextScan pins that the gauge serves the time it was given, in Unix
 // seconds.
 func TestSetNextScan(t *testing.T) {
