@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/cplieger/cert-converter/internal/config"
 	"github.com/cplieger/go/health/v2"
+	"github.com/cplieger/go/slogx/capture"
 )
 
 // healthzBody is the JSON body every cplieger /healthz answers with.
@@ -223,45 +225,94 @@ func TestHealthz_agrees_with_the_health_subcommand(t *testing.T) {
 
 // TestStartOps_applies_ALLOWED_HOSTS pins that the list reaches the listener: an
 // unset list serves every Host, a set one refuses an unlisted Host with the
-// host_not_allowed code, and a malformed entry stops the start naming the setting.
+// host_not_allowed code, and an entry no Host can match is dropped with one
+// WARN naming its position, never its text, while the listener starts with the
+// other entries. A list left with no usable entry refuses every Host but
+// loopback. An unset or clean list, or any list with no METRICS_LISTEN_ADDR,
+// logs no such WARN. Serial: it swaps slog.Default().
 func TestStartOps_applies_ALLOWED_HOSTS(t *testing.T) {
 	t.Setenv("FALLBACK_SCAN_HOURS", "")
 	reg, _ := newMetrics(0)
 	healthz := newHealthz(health.NewStatus(), config.FallbackInterval())
-	status := func(hosts []string, host string) (int, string) {
+	// serve starts the listener over hosts and returns a func that sends
+	// /metrics with each Host; "" sends the listener's own address.
+	serve := func(hosts ...string) func(host string) (int, string) {
 		t.Helper()
 		addr := freeAddr(t)
 		ctx, cancel := context.WithCancel(t.Context())
-		wait, refusal := startOps(ctx, &config.Config{MetricsListenAddr: addr, AllowedHosts: hosts}, reg, healthz, &readiness{})
-		if refusal != nil {
+		wait, err := startOps(ctx, &config.Config{MetricsListenAddr: addr, AllowedHosts: hosts}, reg, healthz, &readiness{})
+		if err != nil {
 			cancel()
-			t.Fatalf("startOps = %+v", refusal)
+			t.Fatalf("startOps = %v", err)
 		}
 		t.Cleanup(func() { cancel(); wait() })
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/metrics", http.NoBody)
-		if err != nil {
-			t.Fatal(err)
+		return func(host string) (int, string) {
+			t.Helper()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/metrics", http.NoBody)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if host != "" {
+				req.Host = host
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			body, _ := io.ReadAll(resp.Body)
+			return resp.StatusCode, string(body)
 		}
-		req.Host = host
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		body, _ := io.ReadAll(resp.Body)
-		return resp.StatusCode, string(body)
 	}
-	if code, _ := status([]string{""}, "anything.example"); code != http.StatusOK {
+	refused := func(code int, body string) bool {
+		return code == http.StatusForbidden && strings.Contains(body, "host_not_allowed")
+	}
+
+	rec := capture.Default(t)
+	const warning = "ALLOWED_HOSTS contains entries no Host can match; ignoring them"
+	if code, _ := serve("")("anything.example"); code != http.StatusOK {
 		t.Errorf("an unset ALLOWED_HOSTS answered %d for a foreign Host, want 200", code)
 	}
-	if code, _ := status([]string{"cert-converter"}, "cert-converter:9468"); code != http.StatusOK {
+	listed := serve("cert-converter")
+	if code, _ := listed("cert-converter:9468"); code != http.StatusOK {
 		t.Errorf("a listed Host answered %d, want 200", code)
 	}
-	if code, body := status([]string{"cert-converter"}, "attacker.example"); code != http.StatusForbidden || !strings.Contains(body, "host_not_allowed") {
+	if code, body := listed("attacker.example"); !refused(code, body) {
 		t.Errorf("an unlisted Host answered %d %q, want 403 host_not_allowed", code, body)
 	}
-	_, refusal := startOps(t.Context(), &config.Config{MetricsListenAddr: freeAddr(t), AllowedHosts: []string{"http://bad"}}, reg, healthz, &readiness{})
-	if refusal == nil || refusal.setting != "ALLOWED_HOSTS" {
-		t.Errorf("a malformed entry gave %+v, want a refusal naming ALLOWED_HOSTS", refusal)
+	if n := rec.CountLevel(slog.LevelWarn, warning); n != 0 {
+		t.Errorf("an unset or clean ALLOWED_HOSTS logged %d dropped-entry WARNs, want none: %v", n, rec.Messages())
+	}
+
+	// With no METRICS_LISTEN_ADDR no listener opens, so the list is not parsed.
+	wait, err := startOps(t.Context(), &config.Config{AllowedHosts: []string{"http://bad"}}, reg, healthz, &readiness{})
+	if err != nil {
+		t.Fatalf("startOps with no METRICS_LISTEN_ADDR = %v, want nil", err)
+	}
+	wait()
+	if n := rec.CountLevel(slog.LevelWarn, warning); n != 0 {
+		t.Errorf("ALLOWED_HOSTS with no METRICS_LISTEN_ADDR logged %d dropped-entry WARNs, want none: %v", n, rec.Messages())
+	}
+
+	dropped := serve("http://"+canary+"/", "cert-converter")
+	if got, _ := rec.AttrValueExact(warning, "positions"); got != "1" || rec.CountLevel(slog.LevelWarn, warning) != 1 {
+		t.Errorf("a malformed first entry logged %v with positions %q, want one WARN with positions 1", rec.Messages(), got)
+	}
+	if rec.Contains(canary) || rec.AttrContains("", "", canary) {
+		t.Errorf("the start log quotes the dropped entry: %v", rec.Records())
+	}
+	if code, _ := dropped("cert-converter"); code != http.StatusOK {
+		t.Errorf("a Host listed beside a dropped entry answered %d, want 200", code)
+	}
+	if code, body := dropped("attacker.example"); !refused(code, body) {
+		t.Errorf("an unlisted Host beside a dropped entry answered %d %q, want 403 host_not_allowed", code, body)
+	}
+
+	none := serve("http://bad", "10.0.0.0/8")
+	if code, body := none("anything.example"); !refused(code, body) {
+		t.Errorf("a list of only dropped entries answered %d %q for a foreign Host, want 403 host_not_allowed", code, body)
+	}
+	if code, _ := none(""); code != http.StatusOK {
+		t.Errorf("a list of only dropped entries answered %d for loopback, want 200", code)
 	}
 }
