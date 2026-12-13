@@ -73,7 +73,7 @@ Run `docker logs cert-converter`. You should see `wrote pfx` for each certificat
 
 ## Configuration reference
 
-Settings are environment variables, read when the container starts, so recreate the container after a change. [Configuration](docs/configuration.md) explains each one in full.
+Settings are environment variables, read when the container starts, so recreate the container after a change. [Configuration](docs/configuration.md) and [Output files](docs/output-files.md) explain each one in full.
 
 | Variable | Description | Default |
 | --- | --- | --- |
@@ -88,7 +88,7 @@ Settings are environment variables, read when the container starts, so recreate 
 | `INPUT_EXCLUDE_PATHS` | Comma-separated paths under `/input` to leave unconverted. | _(unset)_ |
 | `FALLBACK_SCAN_HOURS` | Hours between full rechecks of `/input`, which catch changes the file watch missed. `0`, `false` and values above `24` mean one recheck every 24 hours. | `6` |
 | `METRICS_LISTEN_ADDR` | Address for a Prometheus metrics page, `/healthz` and `/readyz`, for example `:9468`. Empty opens no port. | _(unset)_ |
-| `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs that port serves, such as `cert-converter,192.0.2.10`. List the name your scraper uses, such as the compose service name. Unset serves every `Host`. A request from the container itself is always served. An entry with a scheme, path or CIDR prefix is ignored with a WARN naming its position. | _(unset)_ |
+| `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs that port serves, such as `cert-converter,192.0.2.10`. List the name your scraper uses. Unset serves every `Host`. | _(unset)_ |
 | `LOG_LEVEL` | `debug`, `info`, `warn` or `error`. The log alert rules need `info`. | `info` |
 
 `INPUT_PFX_PASSWORD_FILE` and `MAX_SCAN_ENTRIES` are in [Configuration](docs/configuration.md).
@@ -112,14 +112,14 @@ With `OUTPUT_FORMATS` set to `pem`, each private key is written as a plain `.key
 
 ## Troubleshooting
 
-The image's Docker healthcheck runs `/cert-watcher health` every 30 seconds. It passes when the last scan had no failed conversion and no name collision, and ended within the last three recheck intervals. On the 6-hour default that window is 18 hours. With one recheck every 24 hours it is 72 hours. The container turns unhealthy when `/input` cannot be read, a certificate fails to convert, or two certificates claim the same output name. It recovers on the next clean scan. Docker does not restart an unhealthy container by itself, and an unhealthy container notifies nobody. [Monitoring and alerts](docs/monitoring.md) says what does.
+The image's Docker healthcheck runs `/cert-watcher health` every 30 seconds. It passes when the last scan read `/input` with no failed conversion and no name collision. That scan must also have ended within the last three recheck intervals, 18 hours on the 6-hour default. Otherwise the container is unhealthy until the next clean scan. Docker does not restart an unhealthy container by itself, and an unhealthy container notifies nobody. [Monitoring and alerts](docs/monitoring.md) says what does.
 
 - `refusing to start` in the log means a mount is missing or the container's user cannot open it. The `remediation` field names the fix.
-- `the resolved PFX password is empty or blank` has a cause that depends on `PFX_PASSWORD_FILE`. When it is unset, `PFX_PASSWORD` is missing from `.env` or holds only spaces or invisible characters, so set it to a real password. When it is set, the file it names is blank, so write the password into that file, or unset `PFX_PASSWORD_FILE` and set a real `PFX_PASSWORD`.
-- `the output volume is not writable by the running UID` means cert-converter cannot write to the output folder, and the `remediation` field names the cause. Most often the folder does not belong to the container's user, so run the `chown` from Quick start step 3 with your `PUID` and `PGID`.
+- `the resolved PFX password is empty or blank` means the password is missing or holds only spaces or invisible characters. The message ends with the fix, and [Passwords](docs/configuration.md#passwords) explains both sources.
+- `the output volume is not writable by the running UID` means the output folder is not writable, and the `remediation` field names why. Most often the folder does not belong to the container's user, so run the `chown` from Quick start step 3 with your `PUID` and `PGID`.
 - `output name collision` means two certificate folders share a name. Rename one, or set `OUTPUT_LAYOUT=mirror`.
 
-[How cert-converter works](docs/how-it-works.md#health) lists the conditions that leave health unchanged.
+[How cert-converter works](docs/how-it-works.md#health) gives that window for every cadence and lists the conditions that leave health unchanged.
 
 ## Monitoring
 
@@ -127,10 +127,13 @@ cert-converter writes one `scan complete` record to its log after every scan. Se
 
 ## Documentation
 
-- [Configuration](docs/configuration.md) explains every setting, the two mounts and the file permissions.
+- [Configuration](docs/configuration.md) explains all but the output-file settings, both mounts and who can read the files.
+- [Output files](docs/output-files.md) covers formats, layout, cleanup, ownership record and file modes.
 - [How cert-converter works](docs/how-it-works.md) covers watching, output naming, cleanup and health.
 - [Security](docs/hardening.md) covers hardening, input limits and what the image contains.
-- [Monitoring and alerts](docs/monitoring.md) lists the metrics, the dashboard, the log record and both alert rule files, and who tells you the container stopped.
+- [Monitoring and alerts](docs/monitoring.md) lists metrics, dashboard and alert rules.
+- [Scan counts](docs/scan-counts.md) explains per-source series and the `scan complete` record, for reading them closely.
+- [Alert details](docs/alert-reference.md) gives alert windows and each rule, for tuning them.
 
 ## Credits
 
