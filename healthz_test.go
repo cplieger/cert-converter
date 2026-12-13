@@ -228,7 +228,8 @@ func TestHealthz_agrees_with_the_health_subcommand(t *testing.T) {
 // host_not_allowed code, and an entry no Host can match is dropped with one
 // WARN naming its position, never its text, while the listener starts with the
 // other entries. A list left with no usable entry refuses every Host but
-// loopback. Serial: it swaps slog.Default().
+// loopback. An unset or clean list, or any list with no METRICS_LISTEN_ADDR,
+// logs no such WARN. Serial: it swaps slog.Default().
 func TestStartOps_applies_ALLOWED_HOSTS(t *testing.T) {
 	t.Setenv("FALLBACK_SCAN_HOURS", "")
 	reg, _ := newMetrics(0)
@@ -267,6 +268,8 @@ func TestStartOps_applies_ALLOWED_HOSTS(t *testing.T) {
 		return code == http.StatusForbidden && strings.Contains(body, "host_not_allowed")
 	}
 
+	rec := capture.Default(t)
+	const warning = "ALLOWED_HOSTS contains entries no Host can match; ignoring them"
 	if code, _ := serve("")("anything.example"); code != http.StatusOK {
 		t.Errorf("an unset ALLOWED_HOSTS answered %d for a foreign Host, want 200", code)
 	}
@@ -277,10 +280,21 @@ func TestStartOps_applies_ALLOWED_HOSTS(t *testing.T) {
 	if code, body := listed("attacker.example"); !refused(code, body) {
 		t.Errorf("an unlisted Host answered %d %q, want 403 host_not_allowed", code, body)
 	}
+	if n := rec.CountLevel(slog.LevelWarn, warning); n != 0 {
+		t.Errorf("an unset or clean ALLOWED_HOSTS logged %d dropped-entry WARNs, want none: %v", n, rec.Messages())
+	}
 
-	rec := capture.Default(t)
+	// With no METRICS_LISTEN_ADDR no listener opens, so the list is not parsed.
+	wait, err := startOps(t.Context(), &config.Config{AllowedHosts: []string{"http://bad"}}, reg, healthz, &readiness{})
+	if err != nil {
+		t.Fatalf("startOps with no METRICS_LISTEN_ADDR = %v, want nil", err)
+	}
+	wait()
+	if n := rec.CountLevel(slog.LevelWarn, warning); n != 0 {
+		t.Errorf("ALLOWED_HOSTS with no METRICS_LISTEN_ADDR logged %d dropped-entry WARNs, want none: %v", n, rec.Messages())
+	}
+
 	dropped := serve("http://"+canary+"/", "cert-converter")
-	const warning = "ALLOWED_HOSTS contains entries no Host can match; ignoring them"
 	if got, _ := rec.AttrValueExact(warning, "positions"); got != "1" || rec.CountLevel(slog.LevelWarn, warning) != 1 {
 		t.Errorf("a malformed first entry logged %v with positions %q, want one WARN with positions 1", rec.Messages(), got)
 	}
