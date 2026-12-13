@@ -7,9 +7,9 @@ This page explains the numbers cert-converter reports. It covers when each per-s
 The per-source series appear after the first scan. A source leaves them when a scan proves it gone, and two scans can prove that:
 
 - A scan that ran to the end read the source's folder and no longer found the source.
-- A scan that stopped at `MAX_SCAN_ENTRIES` read the folder in full before it stopped and did not find the source. The source's file may also be gone from the folder it stopped in.
+- A scan that stopped at `MAX_SCAN_ENTRIES` read the folder in full before it stopped and did not find the source. It also proves the source gone when its file is missing from the folder it stopped in.
 
-A source the scan did not reach keeps its previous outcome and time. A source the scan could not read takes its new outcome only when that outcome is more urgent, in the Outputs match inputs order.
+A source the scan did not reach keeps its previous outcome and time. A source the scan could not read takes its new outcome only when that outcome is more urgent. The [Outputs match inputs](monitoring.md#dashboard) tile ranks outcomes in the same order of urgency.
 
 ## The scan complete record
 
@@ -35,12 +35,12 @@ A source the scan did not reach keeps its previous outcome and time. A source th
 | `previous_layout_retained` | `1` when `sync` kept files from a previous `OUTPUT_LAYOUT` |
 | `cleanup_degraded` | `1` when leftover temporary files under `/output` could not be removed |
 
-`total` leaves out a bundle skipped while bundle input is off, and a bundle a higher-precedence sibling shadows. It also leaves out an unreadable entry, a vanished entry and an unresolved symlink, which the walk could not enter. A folder or other non-regular file where a source file should be counts in `unreadable`. It counts in `total` only as a claimant of a name collision, and the scan still counts the sources inside it. A relative source symlink whose target does not exist inside `/input` is a deleted source and is in no count.
+`total` leaves out a bundle skipped while bundle input is off, and a bundle a higher-precedence sibling shadows. It also leaves out an unreadable entry, a vanished entry and an unresolved symlink, which the walk could not enter. A folder or other non-regular file where a source file should be counts in `unreadable`. It counts in `total` only as a claimant of a name collision, and the scan still counts the sources inside such a folder. A relative source symlink whose target does not exist inside `/input` is a deleted source and is in no count.
 
 A scan that did not see the whole tree cannot prove a problem gone, so its record keeps what the previous scan reported.
 
 - `failed`, `orphan` and `unwritable` count the certificates in that state in `cert_converter_source_outcome`. That covers a scan that aborted, stopped at `MAX_SCAN_ENTRIES` or finished without reading every path. A certificate the scan did not reach or could not read keeps its previous problem there, unless its new state is more urgent. One the scan converted no longer counts as failed.
-- When the scan aborted or stopped at `MAX_SCAN_ENTRIES`, `unreadable` and `unresolved` stay at least at the previous scan's values, because they also count folders and links that are no certificate. So do `orphan_removal_disabled` and `previous_layout_retained`. `collided` does so only when the scan aborted. A scan that stopped at `MAX_SCAN_ENTRIES` counts the claimants it knows of, as the `CertConverterOutputNameCollision` note says.
+- When the scan aborted or stopped at `MAX_SCAN_ENTRIES`, `unreadable` and `unresolved` stay at least at the previous scan's values, because they also count folders and links that are no certificate. So do `orphan_removal_disabled` and `previous_layout_retained`. `collided` does so only when the scan aborted. A scan that stopped at `MAX_SCAN_ENTRIES` counts the claimants it knows of.
 - `no_sources` and `all_excluded` carry over from the previous scan when the scan aborted or stopped at `MAX_SCAN_ENTRIES`. They also carry over when the walk finished but left an unreadable path, an unresolved symlink, a vanished path or a stored flat claim it could not reach. `no_sources` keeps the previous value unless this scan's `total` is above its `orphan` count. `all_excluded` keeps it unless this scan's `excluded` count is below its `total`.
 - An unresolvable symlink named like a certificate, a key or a bundle also makes those two values carry over when it hides something cert-converter keeps. That is a stored flat claim, a conversion failure, an unreadable path or an unwritable output under it, or a mirrored output folder at its path.
 - The next scan that covers the whole tree resets every value.

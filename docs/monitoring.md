@@ -26,7 +26,7 @@ Each scan sets the scan series from the same verdict it writes to the `scan comp
 | `cert_converter_source_last_conversion_timestamp_seconds` | gauge | `source` | Unix time the source was last converted. After a restart, the newest output file's modification time. `0` when the source has no output |
 | `cert_converter_next_scan_timestamp_seconds` | gauge | none | Unix time of the next guaranteed recheck, which runs every `FALLBACK_SCAN_HOURS` and at least daily. A changed file under `/input` brings a scan sooner |
 | `cert_converter_last_scan_sources_found` | gauge | none | Sources the last scan found under `/input` |
-| `cert_converter_last_scan_unmatched_outputs` | gauge | none | Output files with no matching source that the last scan left in place, as `warn` does. `0` when it did not compare the two trees |
+| `cert_converter_last_scan_unmatched_outputs` | gauge | none | Output files with no matching source that the last scan left in place, as `OUTPUT_LIFECYCLE=warn` does. `0` under `keep` or after an early stop |
 | `cert_converter_last_scan_timestamp_seconds` | gauge | none | Unix time the last scan ended, `0` before the first one |
 | `cert_converter_last_scan_outcome` | gauge | `outcome`: `complete`, `aborted`, `budget_stopped` | `1` for how the last scan ended, `0` for the others |
 | `cert_converter_change_detection_mode` | gauge | `mode`: `watch`, `poll` | `1` for the mode the last scan ran in, `0` for the other |
@@ -54,7 +54,7 @@ cert-converter writes logfmt records to standard error, with every timestamp in 
 - With `METRICS_LISTEN_ADDR` set, each request to the listener writes an `http` record, at Debug for `/metrics`, `/healthz` and `/readyz` and at `INFO` for any other path.
 - Look for a `remediation` field on warnings and errors. When present, it names the action to take.
 
-`scan complete` closes every scan that is not cut short by a shutdown. It is `INFO` when the scan covered the whole tree, and `WARN` when it aborted or stopped at `MAX_SCAN_ENTRIES`. The log rules read it at either level, so keep `LOG_LEVEL` at `info` if you use them. [Scan counts and the scan complete record](scan-counts.md) lists its fields and how the counts behave across a partial scan.
+`scan complete` closes every scan that is not cut short by a shutdown, and the log rules read it, so keep `LOG_LEVEL` at `info` if you use them. [Scan counts and the scan complete record](scan-counts.md) lists its fields and how the counts behave across a partial scan.
 
 ## Alerting
 
@@ -108,7 +108,7 @@ The dashboard is versioned with the image, and the `grafana-dashboard.json` of r
 
 **What ready means.** `/readyz` answers 200 once a scan since the start has finished, whatever it found, including one stopped at the `MAX_SCAN_ENTRIES` ceiling, and while the container has not begun to stop. The settings and both mounts are checked before the port opens, so that scan is all `/readyz` waits for. Once it ends, every source it reached and could convert has its output, and change detection is running.
 
-A conversion failure or a name collision does not make the container unready, because `/healthz` reports those. A scan that aborts keeps `/readyz` at `503` until a later scan finishes, for example one that finds `/input` and `/output` overlapping. `/readyz` turns `503` for good when the container receives its stop signal.
+A conversion failure or a name collision does not make the container unready, because `/healthz` reports those. A scan that aborts, for example one that finds `/input` and `/output` overlapping, keeps `/readyz` at `503` until a later scan finishes. `/readyz` turns `503` for good when the container receives its stop signal.
 
 **Docker health.** The image checks itself every 30 seconds with `/cert-watcher health`, which reads the health file the app refreshes after each clean scan at `/dev/shm/cert-converter.healthy`. If that file cannot be written, the check passes and the log says so once, while `/healthz` on the metrics listener still gives the true answer. Docker marks the container unhealthy after 3 failures, and allows 15 seconds after a start. Docker's health status notifies nobody on its own, and Docker does not restart an unhealthy container.
 
@@ -122,4 +122,4 @@ A conversion failure or a name collision does not make the container unready, be
 
 **Probing from outside.** With `METRICS_LISTEN_ADDR` set, check `GET http://<host>:<port>/healthz` on its port and pass on status 200 only. Do not match the body. Use a 5-second timeout, check every 60 seconds, alert after 3 failures, and wait 15 seconds after a first start.
 
-In Kubernetes, point the readiness probe at `GET /readyz` and keep the liveness probe a `tcpSocket` probe on the port. A restart does not clear every condition `/healthz` reports, such as a name collision. With `METRICS_LISTEN_ADDR` unset, the app opens no port, so nothing outside the container can probe it. Watch Docker health, or set `METRICS_LISTEN_ADDR` and probe its `/healthz`.
+In Kubernetes, point the readiness probe at `GET /readyz` and keep the liveness probe a `tcpSocket` probe on the port. Keep liveness off `/healthz`, because a restart does not clear every condition it reports, such as a name collision. With `METRICS_LISTEN_ADDR` unset, the app opens no port, so nothing outside the container can probe it. Watch Docker health, or set `METRICS_LISTEN_ADDR` and probe its `/healthz`.

@@ -112,7 +112,7 @@ With `OUTPUT_FORMATS` set to `pem`, each private key is written as a plain `.key
 
 ## Troubleshooting
 
-The image's Docker healthcheck runs `/cert-watcher health` every 30 seconds. It passes when the last scan read `/input` with no failed conversion and no name collision. That scan must also have ended within the last three recheck intervals, 18 hours on the 6-hour default. It recovers on the next clean scan. Docker does not restart an unhealthy container by itself, and an unhealthy container notifies nobody. [Monitoring and alerts](docs/monitoring.md) says what does.
+The image's Docker healthcheck runs `/cert-watcher health` every 30 seconds. It passes when the last scan read `/input` with no failed conversion and no name collision. That scan must also have ended within the last three recheck intervals, 18 hours on the 6-hour default. Otherwise the container is unhealthy until the next clean scan. Docker does not restart an unhealthy container by itself, and an unhealthy container notifies nobody. [Monitoring and alerts](docs/monitoring.md) says what does.
 
 - `refusing to start` in the log means a mount is missing or the container's user cannot open it. The `remediation` field names the fix.
 - `the resolved PFX password is empty or blank` means the password is missing or holds only spaces or invisible characters. The message ends with the fix, and [Passwords](docs/configuration.md#passwords) explains both sources.
@@ -127,11 +127,13 @@ cert-converter writes one `scan complete` record to its log after every scan. Se
 
 ## Documentation
 
-- [Configuration](docs/configuration.md) explains every setting, the two mounts and who can read the converted files.
-- [Output files](docs/output-files.md) covers output formats, layout, cleanup, the ownership record and file modes.
+- [Configuration](docs/configuration.md) explains all but the output-file settings, both mounts and who can read the files.
+- [Output files](docs/output-files.md) covers formats, layout, cleanup, ownership record and file modes.
 - [How cert-converter works](docs/how-it-works.md) covers watching, output naming, cleanup and health.
 - [Security](docs/hardening.md) covers hardening, input limits and what the image contains.
-- [Monitoring and alerts](docs/monitoring.md) lists the metrics, the dashboard and both alert rule files, and links [Scan counts](docs/scan-counts.md) and [Alert details](docs/alert-reference.md).
+- [Monitoring and alerts](docs/monitoring.md) lists metrics, dashboard and alert rules.
+- [Scan counts](docs/scan-counts.md) explains per-source series and the `scan complete` record, for reading them closely.
+- [Alert details](docs/alert-reference.md) gives alert windows and each rule, for tuning them.
 
 ## Credits
 

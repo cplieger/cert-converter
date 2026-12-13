@@ -1,6 +1,6 @@
 # Configuration
 
-This page explains every cert-converter setting, the two mounts and the permissions of the files it writes. It is for readers who want to change more than the quick start sets.
+This page explains the cert-converter settings other than the output-file settings, the two mounts and who can read the files it writes. [Output files](output-files.md) explains `OUTPUT_FORMATS`, `OUTPUT_LAYOUT` and `OUTPUT_LIFECYCLE`. It is for readers who want to change more than the quick start sets.
 
 ## Where settings live
 
