@@ -136,13 +136,13 @@ func startOps(ctx context.Context, cfg *config.Config, reg *measure.Registry, he
 	return func() { <-done }, nil
 }
 
-// hostPolicy is the ops listener's Host allowlist, parsed from ALLOWED_HOSTS
-// with loopback admitted. An entry no Host can match is dropped with one WARN
-// naming its one-based position, never its text, which can hold a pasted
-// credential; the other entries still apply, and a list left with none refuses
-// every Host but loopback.
+// hostPolicy is the ops listener's Host allowlist, parsed from ALLOWED_HOSTS;
+// ListenOps admits a loopback request whatever the policy answers. An entry
+// no Host can match is dropped with one WARN naming its one-based position,
+// never its text, which can hold a pasted credential; the other entries still
+// apply, and a list left with none refuses every Host but loopback.
 func hostPolicy(entries []string) *httpserver.HostPolicy {
-	policy, invalid := httpserver.ParseHostList(entries, httpserver.WithLoopbackExempt(true))
+	policy, invalid := httpserver.ParseHostList(entries)
 	if len(invalid) > 0 {
 		positions := make([]int, len(invalid))
 		for i, idx := range invalid {
