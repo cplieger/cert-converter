@@ -9,13 +9,13 @@ This page lists what cert-converter reports, the Grafana dashboard and the alert
 | Prometheus, Mimir or VictoriaMetrics, with Alertmanager (the monitoring guide's starting stack adds Loki) | 14 alerts, including `CertConverterDown`, plus `up` and a [dashboard](#dashboard) of each certificate | `METRICS_LISTEN_ADDR`, a scrape job named `cert-converter`, and [`alerts/promql.yaml`](../alerts/promql.yaml) |
 | Loki and Alertmanager, no metric store | 15 alerts, including one for a refused start | [`alerts/logql.yaml`](../alerts/logql.yaml) on Loki's ruler, with `LOG_LEVEL` at `info` |
 | Grafana-managed alerting only | The same rules, imported into Grafana | A Prometheus or Loki data source, and one of the two rule files |
-| Docker or Unraid only | Docker health, and the log | An uptime prober on `/healthz` with `METRICS_LISTEN_ADDR` set, or something that watches Docker health |
+| Docker or Unraid only | Docker health, and the log | An uptime prober on `/healthz` with `METRICS_LISTEN_ADDR` set and the prober's `Host` in `ALLOWED_HOSTS`, or something that watches Docker health |
 
 ## Metrics
 
 The metrics page is off by default, and the container then opens no port. Set `METRICS_LISTEN_ADDR` to a listen address, for example `:9468`, and cert-converter serves `GET /metrics` on it. [Reaching an app's metrics page](https://github.com/cplieger/docs/blob/main/docs/monitoring.md#reaching-an-apps-metrics-page) shows how to let your scraper reach it. Name the scrape job `cert-converter`, because `CertConverterDown` reads `up{job="cert-converter"}`.
 
-The page has no login, so keep the port on your network. It answers only the `Host` names `ALLOWED_HOSTS` lists, so set it to the name your scraper uses, such as the compose service name `cert-converter`.
+The page has no login, so keep the port on your network. It answers the container's own requests to `localhost` or its own IP address, and the `Host` names `ALLOWED_HOSTS` lists, so set it to the name your scraper uses, such as the compose service name `cert-converter`.
 
 Each scan sets the scan series from the same verdict it writes to the `scan complete` record. The labels carry only the values listed below, except `source`. `source` carries the path of a certificate source relative to `/input`, a file name you chose, with control and text-direction characters replaced by a space. Keep that in mind before you ship these series to a store other people read.
 
@@ -100,9 +100,9 @@ The dashboard is versioned with the image, and the `grafana-dashboard.json` of r
 
 | Route | Method | Port | Login | Answers |
 | --- | --- | --- | --- | --- |
-| `/healthz` | `GET`, `HEAD` | `METRICS_LISTEN_ADDR`, only when it is set | none | `200 {"status":"ok"}`, or `503 {"status":"unhealthy","reasons":[...]}` |
-| `/readyz` | `GET`, `HEAD` | the same port | none | `200` once ready, or `503`, with no body |
-| `/metrics` | `GET`, `HEAD` | the same port | none. Keep the port on your network | Prometheus text format |
+| `/healthz` | `GET`, `HEAD` | `METRICS_LISTEN_ADDR`, only when it is set | none | `200 {"status":"ok"}`, or `503 {"status":"unhealthy","reasons":[...]}`, or `403 host_not_allowed` for a `Host` not in `ALLOWED_HOSTS` |
+| `/readyz` | `GET`, `HEAD` | the same port | none | `200` once ready, or `503`, with no body, or `403 host_not_allowed` for a `Host` not in `ALLOWED_HOSTS` |
+| `/metrics` | `GET`, `HEAD` | the same port | none. Keep the port on your network | Prometheus text format, or `403 host_not_allowed` for a `Host` not in `ALLOWED_HOSTS` |
 
 **What healthy means.** The last scan read `/input` with no conversion failure and no output name collision, and it finished within three guaranteed recheck cadences. That is 18 hours at the 6-hour default, and 72 hours when the 24-hour floor applies. Until the first scan after a start finishes, the answer is `503`. Each failing check adds one sentence to `reasons`. Problems a restart cannot fix, such as an unreadable path below `/input`, leave health unchanged and show on `/metrics` and in the log. [How cert-converter works](how-it-works.md#health) lists them.
 
@@ -118,8 +118,10 @@ A conversion failure or a name collision does not make the container unready, be
 | --- | --- | --- |
 | Prometheus with these rules | `CertConverterDown` | `CertConverterScanStalled`, and `/healthz` turns `503` |
 | Loki only | `CertConverterStartupRefused` or `CertConverterChangeDetectionDead` when it exits with an error, then `CertConverterScanStalled` | `CertConverterScanStalled` |
-| Docker or Unraid only | an uptime prober on `/healthz`, or something that watches Docker health | the same |
+| Docker or Unraid only | an uptime prober on `/healthz` with `METRICS_LISTEN_ADDR` set and the prober's `Host` in `ALLOWED_HOSTS`, or something that watches Docker health | the same |
 
-**Probing from outside.** With `METRICS_LISTEN_ADDR` set, check `GET http://<host>:<port>/healthz` on its port and pass on status 200 only. Do not match the body. Use a 5-second timeout, check every 60 seconds, alert after 3 failures, and wait 15 seconds after a first start.
+**Probing from outside.** With `METRICS_LISTEN_ADDR` set, check `GET http://<host>:<port>/healthz` on its port and pass on status 200 only. List the prober's `Host`, the name or IP in its URL, in `ALLOWED_HOSTS`, or the probe gets `403 host_not_allowed`. Do not match the body. Use a 5-second timeout, check every 60 seconds, alert after 3 failures, and wait 15 seconds after a first start.
 
-In Kubernetes, point the readiness probe at `GET /readyz` and keep the liveness probe a `tcpSocket` probe on the port. Keep liveness off `/healthz`, because a restart does not clear every condition it reports, such as a name collision. With `METRICS_LISTEN_ADDR` unset, the app opens no port, so nothing outside the container can probe it. Watch Docker health, or set `METRICS_LISTEN_ADDR` and probe its `/healthz`.
+In Kubernetes, point the readiness probe at `GET /readyz` and keep the liveness probe a `tcpSocket` probe on the port. An `httpGet` probe sends the pod IP as its `Host`, and that IP changes with each pod, so give the probe a `Host` header in `httpHeaders` that `ALLOWED_HOSTS` lists. The `tcpSocket` probe sends no `Host` and needs no entry. Keep liveness off `/healthz`, because a restart does not clear every condition it reports, such as a name collision.
+
+With `METRICS_LISTEN_ADDR` unset, the app opens no port, so nothing outside the container can probe it. Watch Docker health, or set `METRICS_LISTEN_ADDR`, list the prober's `Host` in `ALLOWED_HOSTS` and probe its `/healthz`.

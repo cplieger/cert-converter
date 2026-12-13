@@ -77,8 +77,8 @@ type Config struct {
 	// empty means no listener. The composition root binds it and refuses to start
 	// when the bind fails, which is the whole of its validation.
 	MetricsListenAddr string
-	// AllowedHosts are ALLOWED_HOSTS' entries for the ops listener; an unset
-	// list answers only the container's own requests.
+	// AllowedHosts are ALLOWED_HOSTS' entries, split by httpserver.SplitHostSetting;
+	// hostPolicy owns what they admit.
 	AllowedHosts []string
 	// SecretFilePaths are the paths of the files that supplied PFX_PASSWORD and
 	// INPUT_PFX_PASSWORD, which the composition root has the walks skip.
