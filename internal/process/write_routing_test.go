@@ -17,6 +17,7 @@ import (
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
 	"github.com/cplieger/cert-converter/internal/testcerts"
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/filesafe/filesafetest"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
 )
@@ -211,10 +212,8 @@ func TestWriteRefusal_carries_a_classification_from_every_refusal_site(t *testin
 		"a mode the volume did not keep is its own unclearable refusal": {
 			stage: func(t *testing.T, _ string) string {
 				t.Helper()
-				stubWriteRefusal(t, &filesafe.WriteError{
-					Phase: filesafe.PhaseTempCreate,
-					Err:   fmt.Errorf("%w: out.pfx asked -rw------- stored -rw-rw----", filesafe.ErrModeNotStored),
-				})
+				stubWriteRefusal(t, filesafetest.WriteError(filesafe.PhaseTempCreate,
+					fmt.Errorf("%w: out.pfx asked -rw------- stored -rw-rw----", filesafe.ErrModeNotStored)))
 				return "out.pfx"
 			},
 			want: refusalModeNotStored, wantClearable: false, wantRemediation: outputModeRemediation,
