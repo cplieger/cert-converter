@@ -10,7 +10,7 @@ require (
 	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.39
 	github.com/cplieger/go/masked v1.1.0-dev.3
 	github.com/cplieger/go/measure/v3 v3.0.0-dev.5
-	github.com/cplieger/go/slogx v1.2.0-dev.4
+	github.com/cplieger/go/slogx v1.2.0-dev.5
 	github.com/cplieger/go/textsafe v1.2.0-dev.2
 	github.com/fsnotify/fsnotify v1.10.1
 	pgregory.net/rapid v1.3.0
