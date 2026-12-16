@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -280,6 +281,22 @@ func TestClaims_starts_empty_from_a_record_it_cannot_use(t *testing.T) {
 // co-writer chooses its stems and members, and a field quoted into the error
 // would put a record-sized value into one log line.
 // Serial: it swaps slog.Default().
+// TestDecodeClaims_refuses_a_name_no_walk_can_enumerate pins the PATH_MAX bound
+// on the record's names: the owner of an over-long stem would otherwise reach the
+// reaper's re-check and its "input" log attribute at any length the record allows.
+func TestDecodeClaims_refuses_a_name_no_walk_can_enumerate(t *testing.T) {
+	record := func(stem string) string {
+		return `{"version":1,"stems":{"` + stem + `":{"owner":"` + stem + `.crt","members":["` + stem + `.crt"]}}}`
+	}
+	fits := strings.Repeat("q", maxClaimPathBytes-len(".crt"))
+	if _, err := decodeClaims([]byte(record(fits))); err != nil {
+		t.Fatalf("a member of exactly %d bytes: decodeClaims error = %v, want nil", maxClaimPathBytes, err)
+	}
+	if _, err := decodeClaims([]byte(record(fits + "q"))); !errors.Is(err, errClaimsInvalid) {
+		t.Fatalf("a member of %d bytes: decodeClaims error = %v, want errClaimsInvalid", maxClaimPathBytes+1, err)
+	}
+}
+
 func TestClaims_unusable_record_warning_quotes_no_field(t *testing.T) {
 	long := strings.Repeat("q", 4096)
 	for _, tc := range []struct {

@@ -28,10 +28,15 @@ const claimsFile = ".cert-converter-claims.json"
 // claimsVersion is the record format this build reads and writes.
 const claimsVersion = 1
 
-// claimsPathBytes bounds one path as the record stores it: PATH_MAX, times the
-// six bytes encoding/json may spend escaping one byte (\u00XX), plus the quotes,
-// separators and field names around it.
-const claimsPathBytes = 6*4096 + 64
+// maxClaimPathBytes is PATH_MAX, the longest path the /input walk can
+// enumerate. A stem or member past it names no input, so the record is refused
+// before such a name can reach the reaper's re-check or its log lines.
+const maxClaimPathBytes = 4096
+
+// claimsPathBytes bounds one path as the record stores it: maxClaimPathBytes,
+// times the six bytes encoding/json may spend escaping one byte (\u00XX), plus
+// the quotes, separators and field names around it.
+const claimsPathBytes = 6*maxClaimPathBytes + 64
 
 // claimsCeiling bounds the record for an /input walk of maxEntries entries: each
 // enumerated source appears at most once as a stem key, once as a member and once
@@ -115,7 +120,7 @@ func validClaim(stem string, claim stemClaim) error {
 }
 
 func cleanLocal(rel string) bool {
-	return pathinside.IsLocalName(rel) && pathinside.IsCanonical(rel)
+	return len(rel) <= maxClaimPathBytes && pathinside.IsLocalName(rel) && pathinside.IsCanonical(rel)
 }
 
 // readClaims reads the stored record. found is false when there is none.
