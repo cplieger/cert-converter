@@ -154,7 +154,7 @@ func Load() (Config, error) {
 	// Warned last (see warnPasswordStrength), so the weak-password WARN lands after
 	// the delivery, lifecycle, encoder, fallback and scan-ceiling diagnostics rather
 	// than ahead of them.
-	warnPasswordStrength(pw.Status, pw.Channel, pw.BlankFile)
+	warnPasswordStrength(pw.Status, pw.Blank)
 
 	return Config{
 		Password:           pw.Value,

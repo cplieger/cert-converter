@@ -13,12 +13,13 @@ import (
 	"github.com/cplieger/go/masked"
 )
 
-// errEmptyPassword indicates the resolved PFX password is blank — empty, entirely
-// Unicode whitespace, or entirely invisible formatting runes — and the
-// PFX_ALLOW_EMPTY_PASSWORD opt-out is not set. Each return site appends the
-// remedy for the channel that supplied the value.
+// errEmptyPassword indicates the resolved PFX password is empty or blank (no
+// visible character: only whitespace, format characters, variation selectors or
+// other default-ignorable code points) and the PFX_ALLOW_EMPTY_PASSWORD opt-out
+// is not set. Each return site appends the remedy for the channel that supplied
+// the value.
 var errEmptyPassword = errors.New(
-	"the resolved PFX password is empty or blank, meaning whitespace-only or invisible formatting characters only",
+	"the resolved PFX password is empty or blank, meaning it holds no visible character",
 )
 
 // The remedies for errEmptyPassword: a configured file wins over PFX_PASSWORD,
@@ -37,40 +38,38 @@ var errUnencodablePassword = errors.New("the configured PFX password cannot be e
 // protects the private key inside every generated PFX file.
 type passwordStatus string
 
-// The PFX password classifications reported by classifyPassword.
+// The PFX password classifications of classifyPassword. A resolved password is
+// only ever empty or configured: the opt-out turns a blank one into the empty
+// password.
 const (
-	// passwordEmpty means the resolved password is empty.
+	// passwordEmpty means the password is empty.
 	passwordEmpty passwordStatus = "empty"
-	// passwordWhitespaceOnly means the password consists only of whitespace,
-	// which is effectively no protection.
-	passwordWhitespaceOnly passwordStatus = "whitespace-only"
-	// passwordInvisibleOnly means the password consists only of invisible runes
-	// and at least one of them is invisible rather than whitespace — a format
-	// character, a variation selector, or another default-ignorable code point: a
-	// secret file holding nothing but a byte-order mark an editor added, or a
-	// pasted zero-width space.
+	// passwordInvisibleOnly means the password consists only of whitespace and
+	// default-ignorable code points such as a Hangul filler, which render as
+	// nothing. envx already refuses a value of only whitespace, format
+	// characters and variation selectors as ErrBlankSecret, so this class is
+	// what it lets through.
 	passwordInvisibleOnly passwordStatus = "invisible-only"
 	// passwordConfigured means a real password was supplied.
 	passwordConfigured passwordStatus = "configured"
 )
 
 // resolvedPassword is the outcome of the PFX-password channel resolution: the value, its
-// classification, the variable an operator must edit to change it, whether a blank
-// secret FILE is what the opt-out let through (suppresses warnPasswordStrength's generic
-// guidance), and the path of the file that supplied it, if one did.
+// status, whether it is a blank value the opt-out let through as the empty password
+// (logPasswordDelivery reports it, so warnPasswordStrength's generic guidance is
+// suppressed), and the path of the file that supplied it, if one did.
 type resolvedPassword struct {
-	Value     masked.Secret
-	Status    passwordStatus
-	Channel   string
-	FilePath  string
-	BlankFile bool
+	Value    masked.Secret
+	Status   passwordStatus
+	FilePath string
+	Blank    bool
 }
 
 // resolvePassword resolves the PFX password from the two channels, classifies it once, and
 // applies both startup refusals.
 func resolvePassword() (resolvedPassword, error) {
-	var blankSecretFile error
-	secret, source, _, secretErr := envx.SecretWithSource("PFX_PASSWORD")
+	var blankSecret error
+	secret, source, secretErr := envx.SecretWithSource("PFX_PASSWORD")
 	password := secret.Reveal()
 	channel := passwordChannel(source)
 	if secretErr != nil {
@@ -78,44 +77,47 @@ func resolvePassword() (resolvedPassword, error) {
 		switch {
 		case errors.As(secretErr, &missing):
 			password = ""
-		case errors.Is(secretErr, envx.ErrBlankSecretFile):
-			// Route through the same opt-out as a blank environment value, so
-			// PFX_ALLOW_EMPTY_PASSWORD means one thing on both channels.
-			password, blankSecretFile = "", secretErr
+		case errors.Is(secretErr, envx.ErrBlankSecret):
+			password, blankSecret = "", secretErr
 		default:
 			return resolvedPassword{}, secretErr
 		}
 	}
 	status := classifyPassword(password)
+	// A value envx refused as blank and an invisible-only one envx returned are
+	// both blank, on either channel: PFX_ALLOW_EMPTY_PASSWORD lets either through
+	// as the empty password, so the opt-out means one thing whichever check found
+	// the value blank.
+	blank := blankSecret != nil || status == passwordInvisibleOnly
 	allowEmpty, allowEmptyRecognized := allowEmptyPassword(os.Getenv("PFX_ALLOW_EMPTY_PASSWORD"))
 	warnUnrecognizedAllowEmptyPassword(allowEmptyRecognized)
-	// Asked before the blank guard: the invisible-rune class includes the
-	// supplementary variation selectors (U+E0100-U+E01EF), which are non-BMP and so
-	// unencodable by PKCS#12 regardless of blankness.
+	if status != passwordConfigured && !allowEmpty {
+		remedy := emptyOutputEnvRemedy
+		if source == envx.SecretSourceFile {
+			remedy = emptyOutputFileRemedy
+		}
+		switch {
+		case blankSecret != nil:
+			return resolvedPassword{}, fmt.Errorf("%w: %w. %s", errEmptyPassword, blankSecret, remedy)
+		case source == envx.SecretSourceFile:
+			// An invisible-only value envx took is blank only after
+			// classification, so envx carries no error naming the channel here.
+			return resolvedPassword{}, fmt.Errorf("%w. The value was supplied via %s. %s", errEmptyPassword, channel, remedy)
+		}
+		return resolvedPassword{}, fmt.Errorf("%w. %s", errEmptyPassword, remedy)
+	}
+	if blank {
+		password, status = "", passwordEmpty
+	}
 	if err := checkPasswordEncodable(password); err != nil {
 		return resolvedPassword{}, fmt.Errorf("%w. The value was supplied via %s", err, channel)
 	}
-	if status != passwordConfigured && !allowEmpty {
-		switch {
-		case blankSecretFile != nil:
-			return resolvedPassword{}, fmt.Errorf("%w: %w. %s", errEmptyPassword, blankSecretFile, emptyOutputFileRemedy)
-		case source == envx.SecretSourceFile:
-			// An invisible-only mounted secret is blank only after
-			// classification, so envx carries no error naming the channel here.
-			return resolvedPassword{}, fmt.Errorf("%w. The value was supplied via %s. %s", errEmptyPassword, channel, emptyOutputFileRemedy)
-		}
-		return resolvedPassword{}, fmt.Errorf("%w. %s", errEmptyPassword, emptyOutputEnvRemedy)
-	}
-	// Below every refusal, so a file that stops startup never draws advice to
-	// remove the working PFX_PASSWORD.
-	warnBothPasswordChannels(source, status)
-	logPasswordDelivery(source, password, status, blankSecretFile != nil)
+	logPasswordDelivery(source, password, blank)
 	return resolvedPassword{
-		Value:     masked.NewSecret(password),
-		Status:    status,
-		Channel:   channel,
-		FilePath:  secretFilePath("PFX_PASSWORD", source),
-		BlankFile: blankSecretFile != nil,
+		Value:    masked.NewSecret(password),
+		Status:   status,
+		FilePath: secretFilePath("PFX_PASSWORD", source),
+		Blank:    blank,
 	}, nil
 }
 
@@ -130,14 +132,12 @@ func secretFilePath(key envx.Key, source envx.SecretSource) string {
 }
 
 // classifyPassword is the single home for the blank-password predicate: every consumer
-// (the empty-password guard, the weak-password WARN, the startup status line, the
-// both-channels WARN) derives from it, so they cannot drift.
+// (the empty-password guards, the weak-password WARN, the startup status line) derives
+// from it, so they cannot drift.
 func classifyPassword(password string) passwordStatus {
 	switch {
 	case password == "":
 		return passwordEmpty
-	case strings.TrimSpace(password) == "":
-		return passwordWhitespaceOnly
 	case isInvisibleOnly(password):
 		return passwordInvisibleOnly
 	default:
@@ -191,25 +191,6 @@ func checkPasswordEncodable(password string) error {
 	return nil
 }
 
-// warnBothPasswordChannels warns when a file that was read won over a non-blank
-// PFX_PASSWORD, because only one of them takes effect. status classifies the
-// file's value: a blank one let through by the opt-out means the operator's
-// password was discarded, so the remedy is the file, not PFX_PASSWORD.
-func warnBothPasswordChannels(source envx.SecretSource, status passwordStatus) {
-	if source != envx.SecretSourceFile || classifyPassword(os.Getenv("PFX_PASSWORD")) != passwordConfigured {
-		return
-	}
-	remediation := "remove PFX_PASSWORD from the environment so there is one place to change the secret"
-	if status != passwordConfigured {
-		// The ignored PFX_PASSWORD was never checked for PKCS#12, so the advice
-		// to switch to it carries that condition.
-		remediation = "write a usable password to the file PFX_PASSWORD_FILE names, or set a PKCS#12-encodable PFX_PASSWORD and unset PFX_PASSWORD_FILE"
-	}
-	slog.Warn("both PFX_PASSWORD and PFX_PASSWORD_FILE are set; the file wins and PFX_PASSWORD is ignored",
-		"source", passwordChannel(source),
-		"remediation", remediation)
-}
-
 // passwordChannel names the environment variable an operator must edit to change the
 // configured PFX password.
 func passwordChannel(source envx.SecretSource) string {
@@ -219,48 +200,38 @@ func passwordChannel(source envx.SecretSource) string {
 	return "PFX_PASSWORD"
 }
 
-// warnPasswordStrength warns when the password offers no real protection.
-func warnPasswordStrength(status passwordStatus, channel string, blankFileReported bool) {
-	switch status {
-	case passwordEmpty:
-		if blankFileReported {
-			return
-		}
-		slog.Warn("PFX_PASSWORD is empty; generated PFX files protect the private key with an empty password",
-			"remediation", "set PFX_PASSWORD, or point PFX_PASSWORD_FILE at a mounted secret")
-	case passwordWhitespaceOnly:
-		slog.Warn("PFX_PASSWORD is whitespace-only; generated PFX files are protected by that whitespace string, which is effectively no protection",
-			"remediation", "set PFX_PASSWORD to a real value (check for stray quotes or spaces in the env file)")
-	case passwordInvisibleOnly:
-		slog.Warn("the PFX password consists only of invisible Unicode formatting characters (byte-order mark, zero-width space, or soft hyphen); generated PFX files are protected by a password nobody can reproduce from the secret's visible contents",
-			"source", channel,
-			"remediation", "rewrite the secret without the invisible characters (an editor saving the secret file as \"UTF-8 with BOM\" is the usual cause; printf %s writes the value verbatim)")
-	case passwordConfigured:
-		// The healthy case: the value is a secret, so nothing beyond the
-		// non-secret status in the startup line is logged.
+// warnPasswordStrength warns when generated PFX files carry the empty password,
+// unless logPasswordDelivery already reported the blank value that caused it. A
+// configured password logs nothing beyond the non-secret status in the startup
+// line.
+func warnPasswordStrength(status passwordStatus, blankReported bool) {
+	if status != passwordEmpty || blankReported {
+		return
 	}
+	slog.Warn("PFX_PASSWORD is empty; generated PFX files protect the private key with an empty password",
+		"remediation", "set PFX_PASSWORD, or point PFX_PASSWORD_FILE at a mounted secret")
 }
 
 // logPasswordDelivery reports the resolved source and actionable delivery problems
-// without logging the password itself.
-func logPasswordDelivery(source envx.SecretSource, password string, status passwordStatus, blankSecretFile bool) {
-	blank := status != passwordConfigured
-	if source == envx.SecretSourceFile {
-		switch {
-		case blankSecretFile:
-			slog.Warn("PFX_PASSWORD_FILE is blank; starting with an empty PFX password because PFX_ALLOW_EMPTY_PASSWORD is set",
-				"source", passwordChannel(source),
-				"remediation", "write the secret into the mounted file so generated PFX files protect the private key")
-		case blank:
-			// An invisible-only value: envx judges blankness on trimmed content,
-			// and an invisible rune is not whitespace, so no envx warning fires.
-		default:
-			slog.Info("PFX password configured", "source", passwordChannel(source))
-		}
-	}
-	// warnPasswordStrength already reports a blank value with its own remediation.
-	if blank {
+// without logging the password itself. blank is a blank value the opt-out let
+// through as the empty password.
+func logPasswordDelivery(source envx.SecretSource, password string, blank bool) {
+	switch {
+	case blank && source == envx.SecretSourceFile:
+		slog.Warn("PFX_PASSWORD_FILE is blank; starting with an empty PFX password because PFX_ALLOW_EMPTY_PASSWORD is set",
+			"source", passwordChannel(source),
+			"remediation", "write the secret into the mounted file so generated PFX files protect the private key")
 		return
+	case blank:
+		slog.Warn("PFX_PASSWORD is blank; starting with an empty PFX password because PFX_ALLOW_EMPTY_PASSWORD is set",
+			"source", passwordChannel(source),
+			"remediation", "set PFX_PASSWORD to a real value so generated PFX files protect the private key (check for stray quotes or spaces in the env file)")
+		return
+	case password == "":
+		// Unset: warnPasswordStrength reports the empty password.
+		return
+	case source == envx.SecretSourceFile:
+		slog.Info("PFX password configured", "source", passwordChannel(source))
 	}
 	// Channel-agnostic: envx delivers the configured value verbatim on both
 	// channels, so edge whitespace is part of the password however it arrived.

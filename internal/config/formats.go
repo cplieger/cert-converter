@@ -121,17 +121,17 @@ type resolvedInputPassword struct {
 // the bundle MAC before parsing certificates and keys, so that secret is the
 // trust boundary around parser work the dependency cannot preflight itself.
 func resolveInputPassword() (resolvedInputPassword, error) {
-	secret, source, envSet, secretErr := envx.SecretWithSource("INPUT_PFX_PASSWORD")
+	secret, source, secretErr := envx.SecretWithSource("INPUT_PFX_PASSWORD")
 	password := secret.Reveal()
-	configured := envSet || source == envx.SecretSourceFile
-	var blankSecretFile error
+	configured := source != envx.SecretSourceNone
+	var blankSecret error
 	if secretErr != nil {
 		var missing *envx.MissingError
 		switch {
 		case errors.As(secretErr, &missing):
 			password = ""
-		case errors.Is(secretErr, envx.ErrBlankSecretFile):
-			password, blankSecretFile = "", secretErr
+		case errors.Is(secretErr, envx.ErrBlankSecret):
+			password, blankSecret = "", secretErr
 		default:
 			return resolvedInputPassword{}, secretErr
 		}
@@ -144,17 +144,15 @@ func resolveInputPassword() (resolvedInputPassword, error) {
 		if !configured {
 			return resolvedInputPassword{}, nil
 		}
-		switch {
-		case blankSecretFile != nil:
-			return resolvedInputPassword{}, fmt.Errorf("%w: %w. %s", errEmptyInputPassword, blankSecretFile, emptyInputFileRemedy)
-		case source == envx.SecretSourceFile:
-			return resolvedInputPassword{}, fmt.Errorf("%w. %s", errEmptyInputPassword, emptyInputFileRemedy)
+		remedy := emptyInputEnvRemedy
+		if source == envx.SecretSourceFile {
+			remedy = emptyInputFileRemedy
 		}
-		return resolvedInputPassword{}, fmt.Errorf("%w. %s", errEmptyInputPassword, emptyInputEnvRemedy)
+		if blankSecret != nil {
+			return resolvedInputPassword{}, fmt.Errorf("%w: %w. %s", errEmptyInputPassword, blankSecret, remedy)
+		}
+		return resolvedInputPassword{}, fmt.Errorf("%w. %s", errEmptyInputPassword, remedy)
 	}
-	// Below every refusal, so a file that stops startup never draws advice to
-	// remove the working INPUT_PFX_PASSWORD.
-	warnBothInputPasswordChannels(source)
 	if source == envx.SecretSourceFile {
 		slog.Info("input bundle password configured", "source", inputPasswordChannel(source))
 	}
@@ -163,18 +161,6 @@ func resolveInputPassword() (resolvedInputPassword, error) {
 		Ready:    true,
 		FilePath: secretFilePath("INPUT_PFX_PASSWORD", source),
 	}, nil
-}
-
-// warnBothInputPasswordChannels warns when a usable file won over a non-empty
-// INPUT_PFX_PASSWORD. The input pair has no blank opt-out, so a file that
-// reaches this point always holds a usable password.
-func warnBothInputPasswordChannels(source envx.SecretSource) {
-	if source != envx.SecretSourceFile || os.Getenv("INPUT_PFX_PASSWORD") == "" {
-		return
-	}
-	slog.Warn("both INPUT_PFX_PASSWORD and INPUT_PFX_PASSWORD_FILE are set; the file wins and INPUT_PFX_PASSWORD is ignored",
-		"source", inputPasswordChannel(source),
-		"remediation", "remove INPUT_PFX_PASSWORD from the environment so there is one place to change the secret")
 }
 
 // inputPasswordChannel names the variable an operator must edit to change the

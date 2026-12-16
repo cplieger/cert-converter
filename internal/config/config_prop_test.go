@@ -4,7 +4,6 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -158,13 +157,9 @@ func TestClassifyPassword_blankness_matches_the_visible_content(t *testing.T) {
 			if password != "" {
 				t.Errorf("classifyPassword(%q) = %q, want that class only for an empty value", password, status)
 			}
-		case passwordWhitespaceOnly:
-			if strings.TrimSpace(password) != "" {
-				t.Errorf("classifyPassword(%q) = %q, but the value survives TrimSpace", password, status)
-			}
 		case passwordInvisibleOnly:
-			if strings.TrimSpace(password) == "" {
-				t.Errorf("classifyPassword(%q) = %q, but the value is whitespace-only, which has its own class and WARN", password, status)
+			if password == "" {
+				t.Errorf("classifyPassword(%q) = %q, but the value is empty, which has its own class and WARN", password, status)
 			}
 		case passwordConfigured:
 		default:
