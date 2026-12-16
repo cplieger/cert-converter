@@ -100,11 +100,11 @@ func resolveExcludePaths(lifecycle outputpolicy.Lifecycle) (layout.ExcludeSet, o
 
 // validExcludePath reports whether one entry is a usable root-relative path.
 // The confined *os.Root already makes an escape impossible, so this guard is
-// about the entry meaning what the operator thinks it means: an absolute path
-// or a traversing one can never match a root-relative walk path, so it would
-// silently exclude nothing. A ".." written anywhere is refused even when it
-// cleans back inside ("a/../b"), as the remediation says, and "." is refused
-// rather than excluding the whole tree.
+// about the entry meaning what the operator thinks it means: an absolute or
+// escaping entry can never match a root-relative walk path. The ".." component is
+// judged as written, before cleaning, so "a/../b" is refused as the remediation
+// says rather than silently read as "b"; "." is refused rather than excluding the
+// whole tree.
 func validExcludePath(entry string) bool {
 	return pathinside.IsLocalName(entry) && !pathinside.HasDotDot(entry) && path.Clean(entry) != "."
 }

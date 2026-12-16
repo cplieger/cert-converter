@@ -125,6 +125,19 @@ func TestPath_rewrites_the_unsafe_classes_and_leaves_ordinary_names_alone(t *tes
 	}
 }
 
+// TestCapJoin_caps_before_it_sanitizes pins the order textsafe's Budget exists for:
+// each name is cut to the budget's remaining RAW bytes before the sanitizer walks it.
+// Twelve U+202E runes are 36 raw bytes against a 32-byte budget, so ten of them are
+// kept and each becomes one space; a sanitize-first join would collapse all twelve to
+// twelve bytes and fit whole.
+func TestCapJoin_caps_before_it_sanitizes(t *testing.T) {
+	t.Parallel()
+	got := logtext.CapJoin([]string{strings.Repeat("\u202e", 12)}, 32)
+	if want := strings.Repeat(" ", 10) + logtext.Marker; got != want {
+		t.Errorf("CapJoin(12 x U+202E, 32) = %q, want %q: the cap runs on the raw bytes first", got, want)
+	}
+}
+
 // TestMarker_names_the_cut_in_both_paths pins the sharing this package exists for,
 // from the shared leaf's own side. Two consumers bound text with this marker and must
 // not drift on the wording or on where its bytes are charged: CapJoin caps a path

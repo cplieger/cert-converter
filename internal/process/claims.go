@@ -64,7 +64,9 @@ func encodeClaims(claims map[string]stemClaim) ([]byte, error) {
 	return json.Marshal(claimRecord{Version: claimsVersion, Stems: claims})
 }
 
-// errClaimsInvalid marks a record that decoded but does not describe a flat tree.
+// errClaimsInvalid marks a record that does not describe a flat tree. Its
+// reasons are fixed words: the record sits in /output, whose co-writers choose
+// its stems and members, so no field of it reaches the error a log line carries.
 var errClaimsInvalid = errors.New("invalid ownership record")
 
 // decodeClaims parses and validates a stored record. Any invalid entry rejects
@@ -72,7 +74,8 @@ var errClaimsInvalid = errors.New("invalid ownership record")
 func decodeClaims(data []byte) (map[string]stemClaim, error) {
 	var record claimRecord
 	if err := json.Unmarshal(data, &record); err != nil {
-		return nil, err
+		// encoding/json's errors can name a map key the co-writer chose.
+		return nil, fmt.Errorf("%w: not valid JSON of the record's shape", errClaimsInvalid)
 	}
 	if record.Version != claimsVersion {
 		return nil, fmt.Errorf("%w: version %d, want %d", errClaimsInvalid, record.Version, claimsVersion)
@@ -89,17 +92,22 @@ func decodeClaims(data []byte) (map[string]stemClaim, error) {
 }
 
 func validClaim(stem string, claim stemClaim) error {
-	if !cleanLocal(stem) || len(claim.Members) == 0 || !slices.IsSorted(claim.Members) {
-		return fmt.Errorf("%w: stem %q", errClaimsInvalid, stem)
+	switch {
+	case !cleanLocal(stem):
+		return fmt.Errorf("%w: a stem is not a clean relative name", errClaimsInvalid)
+	case len(claim.Members) == 0:
+		return fmt.Errorf("%w: a stem lists no members", errClaimsInvalid)
+	case !slices.IsSorted(claim.Members):
+		return fmt.Errorf("%w: a stem lists its members out of order", errClaimsInvalid)
 	}
 	for i, member := range claim.Members {
 		if !cleanLocal(member) || !layout.IsSource(member) || layout.FlatStem(layout.SourceStem(member)) != stem ||
 			(i > 0 && claim.Members[i-1] == member) {
-			return fmt.Errorf("%w: stem %q member %q", errClaimsInvalid, stem, member)
+			return fmt.Errorf("%w: member %d of a stem is not one of that stem's sources", errClaimsInvalid, i+1)
 		}
 	}
 	if claim.Owner != "" && !slices.Contains(claim.Members, claim.Owner) {
-		return fmt.Errorf("%w: stem %q owner %q is not a member", errClaimsInvalid, stem, claim.Owner)
+		return fmt.Errorf("%w: a stem's owner is not one of its members", errClaimsInvalid)
 	}
 	return nil
 }

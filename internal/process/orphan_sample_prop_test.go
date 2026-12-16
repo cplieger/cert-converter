@@ -21,9 +21,10 @@ import (
 // cannot be satisfied by re-implementing the function under test: the sample is a
 // byte-prefix of logtext.Path of the join (no name is ever rewritten beyond the
 // sanitizing gate), it never exceeds the budget with the marker inside, an unmarked
-// sample is the whole sanitized join, a sample whose RAW join fits the budget is never
-// cut, and a cut one covers at least the budget's worth of RAW bytes less the marker
-// and one rune. The raw cover is the
+// sample is the whole sanitized join, and, for these valid UTF-8 names, a sample whose
+// RAW join fits the budget is never cut and a cut one covers at least the budget's
+// worth of RAW bytes less the marker and one rune. Invalid UTF-8, which the gate grows,
+// is the fuzz target's. The raw cover is the
 // cap-first order textsafe's Budget promises (/output is untrusted, so the sanitizer
 // never walks more than the budget allows): a sample of collapsed multi-byte controls
 // may print fewer bytes than the budget, but it never consumed fewer input bytes.

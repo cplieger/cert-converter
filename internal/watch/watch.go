@@ -372,9 +372,8 @@ func logWatchSet(ctx context.Context, watcher *fsnotify.Watcher) {
 	if !slog.Default().Enabled(ctx, slog.LevelDebug) {
 		return
 	}
-	// Every name here came from the /input walk, so each one is sanitized for the log
-	// (logtext.CapJoin applies the gate per element as it accumulates); the registered
-	// paths themselves are untouched.
+	// Every name here came from the /input walk, so the inventory is sanitized for the
+	// log (logtext.CapJoin); the registered paths themselves are untouched.
 	dirs := watcher.WatchList()
 	slog.Debug("fsnotify watch set",
 		"count", len(dirs), "directories", logtext.CapJoin(dirs, maxLoggedWatchSetBytes))

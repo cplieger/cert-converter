@@ -275,6 +275,43 @@ func TestClaims_starts_empty_from_a_record_it_cannot_use(t *testing.T) {
 	}
 }
 
+// TestClaims_unusable_record_warning_quotes_no_field pins that the WARN for an
+// unusable record carries fixed words only: the record sits in /output, so a
+// co-writer chooses its stems and members, and a field quoted into the error
+// would put a record-sized value into one log line.
+// Serial: it swaps slog.Default().
+func TestClaims_unusable_record_warning_quotes_no_field(t *testing.T) {
+	long := strings.Repeat("q", 4096)
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{name: "stem", data: `{"version":1,"stems":{"` + long + `/":{"owner":"x.crt","members":["x.crt"]}}}`},
+		{name: "member", data: `{"version":1,"stems":{"x":{"owner":"x.crt","members":["` + long + `.crt"]}}}`},
+		{name: "owner", data: `{"version":1,"stems":{"x":{"owner":"` + long + `.crt","members":["x.crt"]}}}`},
+		{name: "decode", data: `{"version":1,"stems":{"` + long + `":{"members":"x.crt"}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, out := t.TempDir(), t.TempDir()
+			writeSelfSignedPair(t, in, "x")
+			if err := os.WriteFile(filepath.Join(out, claimsName), []byte(tc.data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			logs := captureLogs(t)
+
+			runScans(t, newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutFlat, MaxScanEntries: 8}), 1)
+
+			got, ok := logs.AttrValue(claimsUnreadableMsg, "error")
+			if !ok {
+				t.Fatalf("no %q record with an error attribute; log = %q", claimsUnreadableMsg, logs.Messages())
+			}
+			if strings.Contains(got, "qqqq") {
+				t.Errorf("the unusable record's error = %q, want fixed words with no field of the record in it", got)
+			}
+		})
+	}
+}
+
 // TestClaims_record_is_never_an_output pins that the ownership record is not an
 // artifact: a reap under OUTPUT_LIFECYCLE=sync leaves it, counts it nowhere and
 // names it in no output condition.

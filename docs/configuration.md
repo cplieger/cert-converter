@@ -66,7 +66,7 @@ While no input password is set, bundle input is off. `.pfx` and `.p12` files are
 - A path naming a folder covers everything beneath it. A path naming a file covers that file.
 - Excluding one spelling of a name never strands another, so excluding `site.crt` still lets a `site.pfx` beside it convert.
 - Files cert-converter produced earlier for an excluded path become ordinary orphans, and [`OUTPUT_LIFECYCLE`](output-files.md#removing-old-output) decides them as it does when you switch a format off. `keep` is silent, `warn` reports them and `sync` removes them. Cleanup keeps working for every other source.
-- An entry that is absolute, holds a `..` anywhere (even one that ends up back inside, such as `certs/../other`) or names the mount itself is reported by its position in the list and ignored. Such an entry also forces `OUTPUT_LIFECYCLE=warn`, so a value cert-converter could only partly parse never authorizes a deletion.
+- An entry that is absolute, holds a `..` path component (even one that ends up back inside, such as `certs/../other`) or names the mount itself is reported by its position in the list and ignored. Such an entry also turns `OUTPUT_LIFECYCLE=sync` into `warn`, so a value cert-converter could only partly parse never authorizes a deletion.
 - When every source found is excluded, the scan produces nothing and a WARN says so.
 
 Do not use permissions to leave out a path. A path cert-converter cannot read counts as unreadable, which turns off cleanup for every scan and reports a standing warning. An excluded path leaves cleanup working.

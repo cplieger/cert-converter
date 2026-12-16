@@ -18,8 +18,8 @@ import (
 	"github.com/cplieger/go/textsafe"
 )
 
-// Marker ends any inventory CapJoin had to cut, and is the marker internal/convert
-// hands textsafe for the same purpose.
+// Marker is the suffix that marks a cut inventory from CapJoin, and the marker
+// internal/convert hands textsafe for the same purpose.
 const Marker = "...(truncated)"
 
 // Path makes one filesystem-derived string safe to emit as a log attribute.

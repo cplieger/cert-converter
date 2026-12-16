@@ -12,7 +12,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/cplieger/cert-converter/internal/convert"
@@ -23,6 +22,7 @@ import (
 	"github.com/cplieger/cert-converter/internal/scanbudget"
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/pathinside"
 )
 
 // ScanResult carries per-source outcome summary counts from a scan run. A scan
@@ -1026,7 +1026,7 @@ func (sw *scanWalk) readWholeTree(result *ScanResult, walkErr error) bool {
 // directory at the link's own path. A link at a source position covers only its
 // own stem, whose own record reports it, so it hides nothing.
 func (sw *scanWalk) hides(link string) bool {
-	under := func(rel string) bool { return strings.HasPrefix(rel, link+"/") }
+	under := func(rel string) bool { return rel != link && pathinside.Root(link).Contains(rel) }
 	for _, claim := range sw.claims {
 		if slices.ContainsFunc(claim.Members, under) {
 			return true

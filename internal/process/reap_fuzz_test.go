@@ -5,6 +5,8 @@ import (
 	"testing"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/cplieger/cert-converter/internal/logtext"
 )
 
 // FuzzSampleOrphanPaths_singleLineBoundedSample explores the orphan sample over
@@ -53,7 +55,7 @@ func FuzzSampleOrphanPaths_singleLineBoundedSample(f *testing.F) {
 		got := sampleOrphanPaths(paths)
 
 		for _, r := range got {
-			if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.Is(unicode.Bidi_Control, r) {
+			if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == '\u2028' || r == '\u2029' || unicode.Is(unicode.Bidi_Control, r) {
 				t.Fatalf("sampleOrphanPaths(%q) = %q: rune %U reached the log attribute; a name from the untrusted output tree must not carry a control or bidi rune into a single-line record",
 					paths, got, r)
 			}
@@ -62,8 +64,15 @@ func FuzzSampleOrphanPaths_singleLineBoundedSample(f *testing.F) {
 			t.Fatalf("sampleOrphanPaths(%q) = %q: invalid UTF-8", paths, got)
 		}
 		if len(got) > maxLoggedOrphanBytes {
-			t.Fatalf("sampleOrphanPaths(%d names, %d raw bytes) rendered %d bytes, want at most %d: the cut must count the SANITIZED bytes, which invalid UTF-8 grows",
+			t.Fatalf("sampleOrphanPaths(%d names, %d raw bytes) rendered %d bytes, want at most %d: the bound holds after invalid UTF-8 grows to U+FFFD",
 				len(paths), len(joined), len(got), maxLoggedOrphanBytes)
+		}
+		full := logtext.Path(strings.Join(paths, ","))
+		if kept := strings.TrimSuffix(got, logtext.Marker); !strings.HasPrefix(full, kept) {
+			t.Fatalf("sampleOrphanPaths(%q) = %q, want a prefix of the sanitized join: a name was rewritten or dropped", paths, got)
+		}
+		if utf8.ValidString(joined) && len(joined) <= maxLoggedOrphanBytes && got != full {
+			t.Fatalf("sampleOrphanPaths(%q) = %q, want the whole sanitized join %q: valid names that fit are never cut", paths, got, full)
 		}
 	})
 }
