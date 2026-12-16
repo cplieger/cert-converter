@@ -166,24 +166,47 @@ func TestMarker_names_the_cut_in_both_paths(t *testing.T) {
 }
 
 // TestPath_caps_an_attribute_at_4096_bytes pins the bound docs/monitoring.md states
-// for every field carrying a path or an error: a name deeper than PATH_MAX, which the
-// /input walk can enumerate, is cut to 4096 bytes ending in Marker, while a value of
-// exactly 4096 bytes is left whole. The cap runs on the raw bytes first, so 4096 bytes
-// of U+202E, which sanitize to fewer, are still cut.
+// for every field carrying a path or an error: a value of exactly 4096 bytes is left
+// whole, and a longer one keeps its sanitized head and ends in the marker within 4096
+// bytes. The cap runs on the raw bytes first, so 6000 bytes of U+202E, which sanitize
+// to fewer, are still cut.
 func TestPath_caps_an_attribute_at_4096_bytes(t *testing.T) {
 	t.Parallel()
-	const limit = 4096
+	const limit, marker = 4096, "...(truncated)"
 	if s := strings.Repeat("a", limit); logtext.Path(s) != s {
 		t.Errorf("Path(%d bytes) was changed, want it whole: a value at the bound is not cut", limit)
 	}
-	for name, s := range map[string]string{
-		"deep path":     strings.Repeat("d/", 3000),
-		"hostile runes": strings.Repeat("\u202e", 2000),
-		"invalid UTF-8": strings.Repeat("\xff", limit+1),
+	deep := strings.Repeat("d/", 3000)
+	if got, want := logtext.Path(deep), deep[:limit-len(marker)]+marker; got != want {
+		t.Errorf("Path(6000-byte path) = %d bytes ending %q, want its first %d bytes and %q", len(got), got[max(0, len(got)-20):], limit-len(marker), marker)
+	}
+	for name, tc := range map[string]struct{ in, unit string }{
+		"hostile runes": {strings.Repeat("\u202e", 2000), " "},
+		"invalid UTF-8": {strings.Repeat("\xff", limit+1), "\ufffd"},
 	} {
-		got := logtext.Path(s)
-		if len(got) > limit || !strings.HasSuffix(got, logtext.Marker) {
-			t.Errorf("Path(%s, %d bytes) is %d bytes, want at most %d ending in %q", name, len(s), len(got), limit, logtext.Marker)
+		got := logtext.Path(tc.in)
+		head, cut := strings.CutSuffix(got, marker)
+		if !cut || len(got) > limit || head == "" || strings.Trim(head, tc.unit) != "" {
+			t.Errorf("Path(%s, %d bytes) = %d bytes, want a non-empty run of %q ending in %q within %d bytes", name, len(tc.in), len(got), tc.unit, marker, limit)
 		}
+	}
+}
+
+// TestPositions_caps_the_list_at_4096_bytes pins that a rejection list as long as an
+// operator's setting is bounded like any attribute: the head stays exact and the cut
+// ends in the marker.
+func TestPositions_caps_the_list_at_4096_bytes(t *testing.T) {
+	t.Parallel()
+	positions := make([]int, 2000)
+	for i := range positions {
+		positions[i] = i + 1
+	}
+	got := logtext.Positions(positions)
+	head, cut := strings.CutSuffix(got, "...(truncated)")
+	if !cut || len(got) > 4096 || !strings.HasPrefix(head, "1, 2, 3, ") {
+		t.Errorf("Positions(1..2000) = %d bytes starting %q, want a cut list of at most 4096 bytes starting \"1, 2, 3, \"", len(got), got[:min(len(got), 20)])
+	}
+	if got := logtext.Positions([]int{2, 5}); got != "2, 5" {
+		t.Errorf("Positions(2, 5) = %q, want \"2, 5\"", got)
 	}
 }

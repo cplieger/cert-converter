@@ -37,7 +37,7 @@ const claimsPathBytes = 6*4096 + 64
 // claimsCeiling is the record's byte budget for an /input walk of maxEntries
 // entries, each source counted once as a stem key, a member and an owner. Both
 // sides enforce it, persistClaims's write and readClaims, so no record this app
-// writes is refused for its size at the next start.
+// writes at one setting is refused for its size at the next start.
 func claimsCeiling(maxEntries int) int64 {
 	return int64(scanbudget.Effective(maxEntries))*3*claimsPathBytes + claimsPathBytes
 }
@@ -93,10 +93,11 @@ func decodeClaims(data []byte) (map[string]stemClaim, error) {
 	return record.Stems, nil
 }
 
+// validClaim checks one entry. The stem is checked through its members: each must
+// be a source whose flat stem is the entry's, which also admits the "" and "dir/"
+// stems layout.FlatStem gives a source named ".crt".
 func validClaim(stem string, claim stemClaim) error {
 	switch {
-	case !cleanLocal(stem):
-		return fmt.Errorf("%w: a stem is not a clean relative name", errClaimsInvalid)
 	case len(claim.Members) == 0:
 		return fmt.Errorf("%w: a stem lists no members", errClaimsInvalid)
 	case !slices.IsSorted(claim.Members):
@@ -168,7 +169,7 @@ func (s *store) holdsArtifacts(ctx context.Context) bool {
 const claimsRebuiltMsg = "the flat ownership record was missing and is rebuilt from this scan; an artifact whose input is unreachable during this scan is not protected"
 
 // claimsUnreadableMsg reports a record the app cannot use.
-const claimsUnreadableMsg = "the flat ownership record could not be used and is rebuilt from this scan; an artifact whose input is unreachable during this scan is not protected"
+const claimsUnreadableMsg = "the flat ownership record could not be used; starting from an empty record, an artifact whose input is unreachable during this scan is not protected"
 
 // claimsUnwritableMsg reports a record the app could not write.
 const claimsUnwritableMsg = "the flat ownership record could not be written; this process keeps using its record in memory"

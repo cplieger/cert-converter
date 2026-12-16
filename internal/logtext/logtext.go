@@ -6,16 +6,15 @@
 // path-inventory renderer (CapJoin); and Positions, which names a rejected entry or
 // argument by where it sits instead of by its text.
 //
-// The rule its four consumers follow, stated once so a reader can check it: in main,
-// internal/process, internal/watch and internal/mounts every attribute whose text the
-// app did not write itself (a path, an error's text, a certificate-derived detail) is
-// emitted as Path(text) or CapJoin(names, MaxAttrBytes) at the log site, without
-// consulting where the value came from, so no such attribute exceeds MaxAttrBytes.
+// The rule its callers follow, stated once so a reader can check it: every log
+// attribute whose text the app did not write itself (a path, an error's text, a
+// certificate-derived detail) is emitted as Path(text), CapJoin(names, MaxAttrBytes)
+// or Positions(positions) at the log site, without consulting where the value came
+// from, so no such attribute exceeds MaxAttrBytes.
 package logtext
 
 import (
 	"strconv"
-	"strings"
 
 	"github.com/cplieger/go/textsafe"
 )
@@ -59,11 +58,18 @@ func CapJoin(names []string, limit int) string {
 
 // Positions renders one-based positions as "2, 5", the form a rejection names a
 // list entry or argument by: its text may be a credential pasted into the wrong
-// setting.
+// setting. The list is capped at MaxAttrBytes like any attribute, a cut one ending
+// in Marker.
 func Positions(positions []int) string {
-	texts := make([]string, len(positions))
+	budget := textsafe.NewSingleLineBudget(MaxAttrBytes, Marker)
 	for i, p := range positions {
-		texts[i] = strconv.Itoa(p)
+		if i > 0 && !budget.Write(", ") {
+			break
+		}
+		if !budget.Write(strconv.Itoa(p)) {
+			break
+		}
 	}
-	return strings.Join(texts, ", ")
+	text, _ := budget.Result()
+	return text
 }

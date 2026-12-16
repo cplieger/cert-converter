@@ -319,37 +319,66 @@ func TestClaims_unusable_record_warning_quotes_no_field(t *testing.T) {
 	}
 }
 
-// TestScannerRun_flat_record_keeps_a_pair_deeper_than_PATH_MAX pins that the
-// record holds every name the walk can enumerate: os.Root opens one component at
-// a time, so a pair past PATH_MAX converts, and the next process must load its
-// claim instead of refusing the record. It also pins the log bound on that name:
-// no attribute of any record is over 4096 bytes.
+// TestScannerRun_flat_record_keeps_every_name_the_walk_converts pins that the record
+// a scan writes is one the next process loads: a pair past PATH_MAX (os.Root opens one
+// component at a time, so the walk enumerates it) and the pairs named ".crt", whose
+// flat stems are "" and "dir/". The restart hides each pair's key behind an
+// unresolvable link and keeps the scan nonempty with another pair, so only the loaded
+// record keeps its artifact. No attribute of any record may exceed 4096 bytes.
 // Serial: it swaps slog.Default().
-func TestScannerRun_flat_record_keeps_a_pair_deeper_than_PATH_MAX(t *testing.T) {
-	in, out := t.TempDir(), t.TempDir()
-	deep := strings.Repeat(strings.Repeat("d", 200)+"/", 22) + "site"
-	writeRootedPair(t, in, deep)
-	opts := Options{Layout: outputpolicy.LayoutFlat, Lifecycle: outputpolicy.LifecycleSync}
-	logs := captureLogs(t)
-	if res := runScans(t, newVerdictScanner(in, out, opts), 1); res.Converted != 1 {
-		t.Fatalf("setup: the scan of a %d-byte deep pair = %+v, want it converted", len(deep), res)
-	}
-
-	runScans(t, newVerdictScanner(in, out, opts), 1)
-	if got := conditionCount(logs, slog.LevelWarn, "claims_unreadable", ""); got != 0 {
-		t.Errorf("the restart logged %d claims_unreadable WARNs, want 0: it refused the record of a pair its walk enumerated", got)
-	}
-	stem := layout.FlatStem(layout.SourceStem(deep + ".crt"))
-	if got := readClaims(t, out).Stems[stem].Owner; got != deep+".crt" {
-		t.Errorf("the record's owner of the deep stem is %d bytes, want the %d-byte source", len(got), len(deep+".crt"))
-	}
-	for _, r := range logs.Records() {
-		r.Attrs(func(a slog.Attr) bool {
-			if n := len(a.Value.String()); n > 4096 {
-				t.Errorf("%q carries a %d-byte %s attribute, want at most 4096", r.Message, n, a.Key)
+func TestScannerRun_flat_record_keeps_every_name_the_walk_converts(t *testing.T) {
+	for name, stem := range map[string]string{
+		"deeper than PATH_MAX": strings.Repeat(strings.Repeat("d", 200)+"/", 22) + "site",
+		"root .crt":            "",
+		"folder .crt":          "site/",
+	} {
+		t.Run(name, func(t *testing.T) {
+			in, out, outside := t.TempDir(), t.TempDir(), t.TempDir()
+			writeRootedPair(t, in, stem)
+			opts := Options{Layout: outputpolicy.LayoutFlat, Lifecycle: outputpolicy.LifecycleSync}
+			logs := captureLogs(t)
+			if res := runScans(t, newVerdictScanner(in, out, opts), 1); res.Converted != 1 {
+				t.Fatalf("setup: the scan of a %d-byte stem = %+v, want it converted", len(stem), res)
 			}
-			return true
+
+			hideKeyOutside(t, in, stem+".key", filepath.Join(outside, "site.key"))
+			writeSelfSignedPair(t, in, "other")
+			if res := runScans(t, newVerdictScanner(in, out, opts), 1); res.Removed != 0 {
+				t.Errorf("the restarted scan that could not reach the key = %+v, want nothing removed", res)
+			}
+			if got := conditionCount(logs, slog.LevelWarn, "claims_unreadable", ""); got != 0 {
+				t.Errorf("the restart logged %d claims_unreadable WARNs, want 0: it refused the record of a pair its walk converted", got)
+			}
+			flat := layout.FlatStem(layout.SourceStem(stem + ".crt"))
+			if got := readClaims(t, out).Stems[flat].Owner; got != stem+".crt" {
+				t.Errorf("the record's owner of stem %q is %d bytes, want the %d-byte source", flat, len(got), len(stem+".crt"))
+			}
+			for _, r := range logs.Records() {
+				r.Attrs(func(a slog.Attr) bool {
+					if n := len(a.Value.String()); n > 4096 {
+						t.Errorf("%q carries a %d-byte %s attribute, want at most 4096", r.Message, n, a.Key)
+					}
+					return true
+				})
+			}
 		})
+	}
+}
+
+// hideKeyOutside replaces the key at rel under dir with an absolute link to target,
+// which the scan cannot resolve, through os.Root so rel may be longer than PATH_MAX.
+func hideKeyOutside(t *testing.T, dir, rel, target string) {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.Remove(rel); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Symlink(target, rel); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -362,8 +391,10 @@ func writeRootedPair(t *testing.T, dir, stem string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := root.MkdirAll(filepath.Dir(stem), 0o755); err != nil {
-		t.Fatal(err)
+	if dir := filepath.Dir(stem + ".crt"); dir != "." {
+		if err := root.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	certPEM, keyPEM := testcerts.GenerateSelfSignedCert(t, "site.example.com", "ecdsa")
 	for name, data := range map[string][]byte{stem + ".crt": certPEM, stem + ".key": keyPEM} {
