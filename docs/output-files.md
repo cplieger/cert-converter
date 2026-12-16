@@ -8,7 +8,7 @@ This page covers the format and layout of the files cert-converter writes to `/o
 
 - `pfx` writes a PKCS#12 bundle for each certificate.
 - `pem` writes a `<name>.crt` and `<name>.key` pair. A PEM source is copied verbatim, and a bundle source is decoded and written as PEM. The `.key` file is a plaintext private key on disk. [Security](hardening.md#passwords-and-private-keys) explains when to turn it on.
-- An unrecognized entry is ignored with a WARN, whose `positions` field counts entries from 1. A value with no usable entry falls back to the default.
+- An unrecognized entry is ignored with a WARN, whose `count` field gives how many and whose `positions` field lists them from 1. A value with no usable entry falls back to the default.
 - An invalid value also forces `OUTPUT_LIFECYCLE=warn`, so a typo can never enable deletion under a format set you did not choose.
 - Switching a format off leaves its old files in place under `warn` and `keep`. Under `sync` they are removed, because setting `OUTPUT_FORMATS` explicitly states that the remaining set is complete.
 
@@ -50,7 +50,7 @@ The record carries two things across a restart. A name collision stays a collisi
 An output whose input sits behind an unreadable folder or an unresolvable symlink is kept. Outputs of a format you switched off, or laid out for another `OUTPUT_LAYOUT`, are removed as before. That removal rests on the setting, not on a source being gone.
 
 - Deleting the file is safe. The next scan rebuilds it. When `/output` already holds outputs, a WARN with `condition=claims_rebuilt` says that an output whose input that scan cannot reach is not protected during it.
-- A file cert-converter cannot use draws one WARN with `condition=claims_unreadable` at start. That covers a file that is unreadable, damaged, too large, from an unknown version or not a regular file. The process then starts from an empty record and replaces the file at the next change.
+- A file cert-converter cannot use draws one WARN with `condition=claims_unreadable` at start. That covers a file that is unreadable, damaged, too large, from an unknown version or not a regular file. The process then starts from an empty record and replaces the file at the next change. As with a deleted file, an output whose input that scan cannot reach is not protected during it.
 - A failed write draws a standing WARN with `condition=claims_unwritable`. The running process keeps using its record in memory and retries at the next scan. A restart before a write succeeds forgets which input owns each output.
 - None of these affects health or a scan count.
 - The file is never removed, counted or reported as an output, and apps that read `/output` can ignore it.

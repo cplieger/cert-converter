@@ -16,15 +16,15 @@ import (
 	"github.com/cplieger/go/pathinside"
 )
 
-// resolveFormats reads OUTPUT_FORMATS and reports the position of every token the
-// parser had to reject.
+// resolveFormats reads OUTPUT_FORMATS and reports how many tokens the parser had to
+// reject and where, the positions capped like any log attribute.
 func resolveFormats() (formats outputpolicy.Formats, explicit, valid bool) {
 	raw := os.Getenv("OUTPUT_FORMATS")
 	formats, rejected := outputpolicy.ParseFormats(raw)
 	valid = len(rejected) == 0
 	if !valid {
 		slog.Warn("OUTPUT_FORMATS contains unrecognized formats; ignoring them",
-			"positions", logtext.Positions(rejected),
+			"count", len(rejected), "positions", logtext.Positions(rejected),
 			"using", strings.Join(formats.Names(), ","),
 			"expected", outputpolicy.FormatNames())
 	}
@@ -86,7 +86,7 @@ func resolveExcludePaths(lifecycle outputpolicy.Lifecycle) (layout.ExcludeSet, o
 	}
 	if len(rejected) > 0 {
 		slog.Warn("INPUT_EXCLUDE_PATHS contains entries that are not usable relative paths; ignoring them",
-			"positions", logtext.Positions(rejected),
+			"count", len(rejected), "positions", logtext.Positions(rejected),
 			"remediation", "name each entry as a path relative to /input, without a leading slash and without any .. component")
 		if lifecycle == outputpolicy.LifecycleSync {
 			slog.Warn("OUTPUT_LIFECYCLE=sync is disabled because INPUT_EXCLUDE_PATHS is partly unusable; orphans are reported instead of deleted",

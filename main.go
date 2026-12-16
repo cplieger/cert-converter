@@ -56,7 +56,7 @@ func healthyAfterScan(r *process.ScanResult) bool {
 func scanAndSetHealth(ctx context.Context, scanner *process.Scanner, reporter *obs.Reporter, st *health.Status, polling bool) bool {
 	result, err := scanner.Run(ctx)
 	if err != nil && process.IsShutdown(err) {
-		slog.Info("scan interrupted by shutdown", "reason", err)
+		slog.Info("scan interrupted by shutdown", "reason", logtext.Path(err.Error()))
 		return false
 	}
 	healthy := err == nil && healthyAfterScan(&result)
@@ -146,7 +146,7 @@ func hostPolicy(entries []string) *httpserver.HostPolicy {
 			positions[i] = idx + 1
 		}
 		slog.Warn("ALLOWED_HOSTS contains entries no Host can match; ignoring them",
-			"positions", logtext.Positions(positions),
+			"count", len(positions), "positions", logtext.Positions(positions),
 			"remediation", "give each entry as a bare host name or IP address, with no scheme, path or CIDR prefix, such as the compose service name your scraper uses")
 	}
 	return policy
@@ -389,7 +389,7 @@ func run() int {
 	if err != nil {
 		stopOps()
 		slog.Error("cannot start the ops listener; refusing to start",
-			"setting", "METRICS_LISTEN_ADDR", "reason", err.Error(),
+			"setting", "METRICS_LISTEN_ADDR", "reason", logtext.Path(err.Error()),
 			"remediation", "set METRICS_LISTEN_ADDR to a free address such as :9468, or unset it")
 		return 1
 	}

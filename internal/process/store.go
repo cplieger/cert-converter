@@ -342,10 +342,10 @@ func contentFromCurrency(ctx context.Context, rel string, res convert.Currency,
 	case convert.CurrencyPreflightFailed:
 		// The preflight refused to look: key-derivation counts outside the
 		// spendable-CPU bound mean nothing about these bytes was compared.
-		slog.Debug("prior pfx failed preflight; regenerating", "path", logtext.Path(rel), "error", res.Err)
+		slog.Debug("prior pfx failed preflight; regenerating", "path", logtext.Path(rel), "error", logtext.Path(res.Err.Error()))
 		return contentUnverified, nil
 	case convert.CurrencyForeign:
-		slog.Debug("prior pfx was not written by this app; regenerating", "path", logtext.Path(rel), "error", res.Err)
+		slog.Debug("prior pfx was not written by this app; regenerating", "path", logtext.Path(rel), "error", logtext.Path(res.Err.Error()))
 		return contentVerifiedStale, nil
 	case convert.CurrencyProfileMismatch:
 		// A deliberate PFX_ENCODER change.
@@ -353,7 +353,7 @@ func contentFromCurrency(ctx context.Context, rel string, res convert.Currency,
 			"path", logtext.Path(rel), "found", string(res.Profile), "configured", string(wantEncoder))
 		return contentVerifiedStale, nil
 	case convert.CurrencyDecodeFailed:
-		slog.Debug("prior pfx did not decode; regenerating", "path", logtext.Path(rel), "error", res.Err)
+		slog.Debug("prior pfx did not decode; regenerating", "path", logtext.Path(rel), "error", logtext.Path(res.Err.Error()))
 		return contentVerifiedStale, nil
 	case convert.CurrencyMatch:
 		return contentVerifiedCurrent, nil

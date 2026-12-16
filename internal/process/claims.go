@@ -28,19 +28,16 @@ const claimsFile = ".cert-converter-claims.json"
 // claimsVersion is the record format this build reads and writes.
 const claimsVersion = 1
 
-// maxClaimPathBytes is PATH_MAX, the longest path the /input walk can
-// enumerate. A stem or member past it names no input, so the record is refused
-// before such a name can reach the reaper's re-check or its log lines.
-const maxClaimPathBytes = 4096
+// claimsPathBytes sizes the record ceiling per stored path: PATH_MAX, times the
+// six bytes encoding/json may spend escaping one byte (\u00XX), plus the quotes,
+// separators and field names around it. It limits no single name: the /input
+// walk opens one component at a time, so a name can be longer.
+const claimsPathBytes = 6*4096 + 64
 
-// claimsPathBytes bounds one path as the record stores it: maxClaimPathBytes,
-// times the six bytes encoding/json may spend escaping one byte (\u00XX), plus
-// the quotes, separators and field names around it.
-const claimsPathBytes = 6*maxClaimPathBytes + 64
-
-// claimsCeiling bounds the record for an /input walk of maxEntries entries: each
-// enumerated source appears at most once as a stem key, once as a member and once
-// as an owner, so a record for any tree one scan can enumerate fits.
+// claimsCeiling is the record's byte budget for an /input walk of maxEntries
+// entries, each source counted once as a stem key, a member and an owner. Both
+// sides enforce it, persistClaims's write and readClaims, so no record this app
+// writes at one setting is refused for its size at the next start.
 func claimsCeiling(maxEntries int) int64 {
 	return int64(scanbudget.Effective(maxEntries))*3*claimsPathBytes + claimsPathBytes
 }
@@ -96,10 +93,11 @@ func decodeClaims(data []byte) (map[string]stemClaim, error) {
 	return record.Stems, nil
 }
 
+// validClaim checks one entry. The stem is checked through its members: each must
+// be a source whose flat stem is the entry's, which also admits the "" and "dir/"
+// stems layout.FlatStem gives a source named ".crt".
 func validClaim(stem string, claim stemClaim) error {
 	switch {
-	case !cleanLocal(stem):
-		return fmt.Errorf("%w: a stem is not a clean relative name", errClaimsInvalid)
 	case len(claim.Members) == 0:
 		return fmt.Errorf("%w: a stem lists no members", errClaimsInvalid)
 	case !slices.IsSorted(claim.Members):
@@ -120,7 +118,7 @@ func validClaim(stem string, claim stemClaim) error {
 }
 
 func cleanLocal(rel string) bool {
-	return len(rel) <= maxClaimPathBytes && pathinside.IsLocalName(rel) && pathinside.IsCanonical(rel)
+	return pathinside.IsLocalName(rel) && pathinside.IsCanonical(rel)
 }
 
 // readClaims reads the stored record. found is false when there is none.
@@ -171,7 +169,7 @@ func (s *store) holdsArtifacts(ctx context.Context) bool {
 const claimsRebuiltMsg = "the flat ownership record was missing and is rebuilt from this scan; an artifact whose input is unreachable during this scan is not protected"
 
 // claimsUnreadableMsg reports a record the app cannot use.
-const claimsUnreadableMsg = "the flat ownership record could not be used; starting from an empty record"
+const claimsUnreadableMsg = "the flat ownership record could not be used; starting from an empty record, an artifact whose input is unreachable during this scan is not protected"
 
 // claimsUnwritableMsg reports a record the app could not write.
 const claimsUnwritableMsg = "the flat ownership record could not be written; this process keeps using its record in memory"
@@ -186,7 +184,7 @@ func (s *Scanner) loadClaims(ctx context.Context, out *store) {
 	case err != nil:
 		slog.Warn(claimsUnreadableMsg,
 			attrCondition, condClaimsUnreadable, "path", logtext.Path(claimsFile), "error", logtext.Path(err.Error()),
-			"remediation", "delete the file; cert-converter rebuilds it")
+			"remediation", "delete the file; cert-converter writes a new one at the next ownership change")
 	case !found:
 		if out.holdsArtifacts(ctx) {
 			slog.Warn(claimsRebuiltMsg, attrCondition, condClaimsRebuilt, "path", logtext.Path(claimsFile))

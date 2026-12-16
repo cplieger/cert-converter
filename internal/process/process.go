@@ -571,7 +571,7 @@ func (sw *scanWalk) visit(ctx context.Context, rel string, d fs.DirEntry, err er
 		slog.Warn(scanBudgetMsg,
 			"path", logtext.Path(rel), "entries", sw.budget.Count(), "limit", sw.budget.Max(),
 			"remediation", scanbudget.InputRemediation)
-		return fmt.Errorf("%w: stopped at %d entries (%s)", errScanBudgetExceeded, sw.budget.Count(), rel)
+		return fmt.Errorf("%w: stopped at %d entries", errScanBudgetExceeded, sw.budget.Count())
 	}
 	if d.IsDir() {
 		// Withdrawn by the error call above if its listing fails.
@@ -974,7 +974,7 @@ func (sw *scanWalk) recordCollisions(ctx context.Context, ledgers []stemLedger) 
 			slog.Error(collisionMsg,
 				attrCondition, condCollision, "output_stem", logtext.Path(ledger.stem),
 				"count", len(members),
-				"sources", logtext.CapJoin(members, maxLoggedOrphanBytes),
+				"sources", logtext.CapJoin(members, logtext.MaxAttrBytes),
 				"remediation", collisionRemediation)
 		}
 		for _, rel := range ledger.seen {
@@ -1865,7 +1865,7 @@ func (sw *scanWalk) reportWriteFailure(logRel, outputRel string, err writeRefusa
 // input.
 func logConversionObservations(rel string, observations []convert.Observation) {
 	for _, o := range observations {
-		attrs := []any{"path", logtext.Path(rel), "kind", string(o.Kind), "detail", o.Detail}
+		attrs := []any{"path", logtext.Path(rel), "kind", string(o.Kind), "detail", logtext.Path(o.Detail)}
 		switch o.Kind.Class() {
 		case convert.ObservationClassQuiet:
 			slog.Debug("cert input observation", attrs...)
