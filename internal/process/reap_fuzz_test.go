@@ -5,8 +5,6 @@ import (
 	"testing"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/cplieger/cert-converter/internal/logtext"
 )
 
 // FuzzSampleOrphanPaths_singleLineBoundedSample explores the orphan sample over
@@ -14,8 +12,8 @@ import (
 // both build their names from a fixed set of valid runes, so the one input class that
 // makes the byte budget non-trivial is unreachable to them -- invalid UTF-8, which the
 // sanitizing gate REPLACES WITH U+FFFD and so GROWS by two bytes per bad byte. A cap
-// applied to the raw join instead of the sanitized one therefore passes every existing
-// assertion and still emits a record over the budget.
+// that counted only the raw bytes would therefore pass every existing assertion and
+// still emit a record over the budget.
 //
 // Names come from /output, an untrusted tree (this is a public image, so a co-writer on
 // that mount chooses what this walk enumerates), and the whole record is a single line in
@@ -28,8 +26,8 @@ import (
 //     handler this app installs; it is what keeps the value safe in a handler that does
 //     not (a JSON handler passes a bidi override through raw) and legible to an operator
 //     who reads the attribute.
-//   - Bounded: the sample never exceeds the budget by more than the marker, which is
-//     appended after the cut, and it is always valid UTF-8.
+//   - Bounded: the sample never exceeds the budget, marker included, and it is always
+//     valid UTF-8.
 //
 // Seeds cover the classes deliberately, because the weekly coverage-guided run starts
 // from the committed corpus and never accumulates past it: ordinary names, the two
@@ -63,9 +61,9 @@ func FuzzSampleOrphanPaths_singleLineBoundedSample(f *testing.F) {
 		if !utf8.ValidString(got) {
 			t.Fatalf("sampleOrphanPaths(%q) = %q: invalid UTF-8", paths, got)
 		}
-		if maxLen := maxLoggedOrphanBytes + len(logtext.Marker); len(got) > maxLen {
+		if len(got) > maxLoggedOrphanBytes {
 			t.Fatalf("sampleOrphanPaths(%d names, %d raw bytes) rendered %d bytes, want at most %d: the cut must count the SANITIZED bytes, which invalid UTF-8 grows",
-				len(paths), len(joined), len(got), maxLen)
+				len(paths), len(joined), len(got), maxLoggedOrphanBytes)
 		}
 	})
 }

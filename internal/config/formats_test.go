@@ -143,6 +143,13 @@ func TestLoad_wiresInputExcludePaths(t *testing.T) {
 			wantWarning: "INPUT_EXCLUDE_PATHS contains entries that are not usable relative paths",
 		},
 		{
+			name: "a written traversal is refused even when it cleans back inside", raw: "clients/../server,clients/eu",
+			wantPaths:   []string{"clients/eu"},
+			wantExclude: []string{"clients/eu/identity.crt"},
+			wantKeep:    []string{"server/site.crt"},
+			wantWarning: "INPUT_EXCLUDE_PATHS contains entries that are not usable relative paths",
+		},
+		{
 			name: "a self-referential entry is refused rather than excluding the whole tree", raw: ".",
 			wantKeep:    []string{"server/site.crt"},
 			wantWarning: "INPUT_EXCLUDE_PATHS contains entries that are not usable relative paths",

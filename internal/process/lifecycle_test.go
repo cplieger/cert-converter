@@ -364,9 +364,9 @@ func TestSampleOrphanPaths_bounds_the_sample_by_bytes(t *testing.T) {
 			t.Errorf("sampleOrphanPaths(one %d-byte path) rendered %d bytes without the %q marker: a reader cannot tell the list was cut",
 				len(paths[0]), len(got), logtext.Marker)
 		}
-		if maxLen := maxLoggedOrphanBytes + len(logtext.Marker); len(got) > maxLen {
-			t.Errorf("sampleOrphanPaths(one %d-byte path) rendered %d bytes, want at most %d",
-				len(paths[0]), len(got), maxLen)
+		if len(got) > maxLoggedOrphanBytes {
+			t.Errorf("sampleOrphanPaths(one %d-byte path) rendered %d bytes, want at most %d: the marker is charged inside the budget",
+				len(paths[0]), len(got), maxLoggedOrphanBytes)
 		}
 		if !utf8.ValidString(got) {
 			t.Errorf("sampleOrphanPaths(one %d-byte path) rendered invalid UTF-8: the cut split a rune", len(paths[0]))
@@ -376,9 +376,10 @@ func TestSampleOrphanPaths_bounds_the_sample_by_bytes(t *testing.T) {
 			t.Errorf("sampleOrphanPaths(one %d-byte path) kept %d bytes that are not a prefix of the path: the sample must not rewrite a name",
 				len(paths[0]), len(kept))
 		}
-		// The rune backoff may discard up to utf8.UTFMax-1 bytes below the budget and no
-		// more; a cap that threw away much more would be a silent second truncation.
-		if minKept := maxLoggedOrphanBytes - (utf8.UTFMax - 1); len(kept) < minKept {
+		// The rune backoff may discard up to utf8.UTFMax-1 bytes below what the marker
+		// leaves of the budget and no more; a cap that threw away much more would be a
+		// silent second truncation.
+		if minKept := maxLoggedOrphanBytes - len(logtext.Marker) - (utf8.UTFMax - 1); len(kept) < minKept {
 			t.Errorf("sampleOrphanPaths(one %d-byte path) kept only %d bytes, want at least %d: the rune backoff must not discard more than one rune",
 				len(paths[0]), len(kept), minKept)
 		}
@@ -428,8 +429,8 @@ func TestStoreReconcile_oversized_orphan_sample_keeps_the_count(t *testing.T) {
 	if !strings.HasSuffix(paths, logtext.Marker) {
 		t.Errorf("orphan report logged a %d-byte paths attribute without the %q marker", len(paths), logtext.Marker)
 	}
-	if maxLen := maxLoggedOrphanBytes + len(logtext.Marker); len(paths) > maxLen {
-		t.Errorf("orphan report logged a %d-byte paths attribute, want at most %d", len(paths), maxLen)
+	if len(paths) > maxLoggedOrphanBytes {
+		t.Errorf("orphan report logged a %d-byte paths attribute, want at most %d", len(paths), maxLoggedOrphanBytes)
 	}
 }
 

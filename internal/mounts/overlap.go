@@ -8,6 +8,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/cplieger/go/pathinside"
 )
 
 const maxMountInfoBytes = 1 << 20
@@ -31,7 +33,7 @@ func Overlap(a, b string) (bool, error) {
 	if left.device != right.device {
 		return false, nil
 	}
-	return pathContains(left.root, right.root) || pathContains(right.root, left.root), nil
+	return pathinside.Root(left.root).Contains(right.root) || pathinside.Root(right.root).Contains(left.root), nil
 }
 
 type mountEntry struct {
@@ -93,7 +95,7 @@ func resolvePhysicalPath(filename string, entries []mountEntry) (physicalPath, e
 	var best *mountEntry
 	for i := range entries {
 		entry := &entries[i]
-		if !pathContains(entry.mountPoint, filepath.ToSlash(resolved)) {
+		if !pathinside.Root(entry.mountPoint).Contains(filepath.ToSlash(resolved)) {
 			continue
 		}
 		if best == nil || len(entry.mountPoint) > len(best.mountPoint) {
@@ -108,14 +110,6 @@ func resolvePhysicalPath(filename string, entries []mountEntry) (physicalPath, e
 		return physicalPath{}, fmt.Errorf("resolve %q inside mount %q: %w", filename, best.mountPoint, err)
 	}
 	return physicalPath{device: best.device, root: path.Clean(path.Join(best.root, filepath.ToSlash(rel)))}, nil
-}
-
-func pathContains(parent, child string) bool {
-	parent, child = path.Clean(parent), path.Clean(child)
-	if parent == child || parent == "/" {
-		return true
-	}
-	return strings.HasPrefix(child, parent+"/")
 }
 
 func decodeMountField(field string) string {

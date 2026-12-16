@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"path"
-	"path/filepath"
 	"slices"
 
 	"github.com/cplieger/cert-converter/internal/layout"
@@ -17,6 +15,7 @@ import (
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
 	"github.com/cplieger/cert-converter/internal/scanbudget"
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/pathinside"
 )
 
 // claimsFile is the flat layout's ownership record, at the root of /output. A
@@ -106,7 +105,7 @@ func validClaim(stem string, claim stemClaim) error {
 }
 
 func cleanLocal(rel string) bool {
-	return filepath.IsLocal(rel) && path.Clean(rel) == rel
+	return pathinside.IsLocalName(rel) && pathinside.IsCanonical(rel)
 }
 
 // readClaims reads the stored record. found is false when there is none.

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
+	"github.com/cplieger/go/pathinside"
 )
 
 // File extensions of the naming contract.
@@ -206,9 +207,8 @@ func (e ExcludeSet) Empty() bool { return len(e.paths) == 0 }
 // Excludes reports whether rel is excluded: it matches a member exactly, or it
 // sits beneath a member directory.
 func (e ExcludeSet) Excludes(rel string) bool {
-	target := path.Clean(rel)
 	for _, p := range e.paths {
-		if target == p || strings.HasPrefix(target, p+"/") {
+		if pathinside.Root(p).Contains(rel) {
 			return true
 		}
 	}
