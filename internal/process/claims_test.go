@@ -283,13 +283,15 @@ func TestClaims_starts_empty_from_a_record_it_cannot_use(t *testing.T) {
 func TestClaims_unusable_record_warning_quotes_no_field(t *testing.T) {
 	long := strings.Repeat("q", 4096)
 	for _, tc := range []struct {
-		name string
-		data string
+		name  string
+		data  string
+		field string // the co-writer's value that must not reach the warning; "qqqq" when empty
 	}{
 		{name: "stem", data: `{"version":1,"stems":{"` + long + `/":{"owner":"x.crt","members":["x.crt"]}}}`},
 		{name: "member", data: `{"version":1,"stems":{"x":{"owner":"x.crt","members":["` + long + `.crt"]}}}`},
 		{name: "owner", data: `{"version":1,"stems":{"x":{"owner":"` + long + `.crt","members":["x.crt"]}}}`},
 		{name: "decode", data: `{"version":1,"stems":{"` + long + `":{"members":"x.crt"}}}`},
+		{name: "version", data: `{"version":7654321,"stems":{}}`, field: "7654321"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in, out := t.TempDir(), t.TempDir()
@@ -305,7 +307,11 @@ func TestClaims_unusable_record_warning_quotes_no_field(t *testing.T) {
 			if !ok {
 				t.Fatalf("no %q record with an error attribute; log = %q", claimsUnreadableMsg, logs.Messages())
 			}
-			if strings.Contains(got, "qqqq") {
+			field := tc.field
+			if field == "" {
+				field = "qqqq"
+			}
+			if strings.Contains(got, field) {
 				t.Errorf("the unusable record's error = %q, want fixed words with no field of the record in it", got)
 			}
 		})

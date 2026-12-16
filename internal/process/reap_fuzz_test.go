@@ -33,12 +33,13 @@ import (
 //
 // Seeds cover the classes deliberately, because the weekly coverage-guided run starts
 // from the committed corpus and never accumulates past it: ordinary names, the two
-// hostile runes, a lone invalid byte, a raw C1 byte, one oversized name and a long
-// list of short ones.
+// hostile runes, the Unicode line and paragraph separators, a lone invalid byte, a
+// raw C1 byte, one oversized name and a long list of short ones.
 func FuzzSampleOrphanPaths_singleLineBoundedSample(f *testing.F) {
 	f.Add("example.com/host01/fullchain.pfx")
 	f.Add("a.pfx\x00b.pfx")
 	f.Add("hostile\n\u202egone.pfx")
+	f.Add("line\u2028sep\x00para\u2029sep.pfx")
 	f.Add("\xff.pfx")
 	f.Add("bad\x9f.pfx\x00ok.pfx")
 	f.Add(strings.Repeat("→", maxLoggedOrphanBytes) + "/leaf.pfx")
@@ -68,7 +69,11 @@ func FuzzSampleOrphanPaths_singleLineBoundedSample(f *testing.F) {
 				len(paths), len(joined), len(got), maxLoggedOrphanBytes)
 		}
 		full := logtext.Path(strings.Join(paths, ","))
-		if kept := strings.TrimSuffix(got, logtext.Marker); !strings.HasPrefix(full, kept) {
+		kept, marked := strings.CutSuffix(got, logtext.Marker)
+		if got != full && !marked {
+			t.Fatalf("sampleOrphanPaths(%q) = %q, want the whole sanitized join or a sample ending in %q: a cut went unmarked", paths, got, logtext.Marker)
+		}
+		if !strings.HasPrefix(full, kept) {
 			t.Fatalf("sampleOrphanPaths(%q) = %q, want a prefix of the sanitized join: a name was rewritten or dropped", paths, got)
 		}
 		if utf8.ValidString(joined) && len(joined) <= maxLoggedOrphanBytes && got != full {

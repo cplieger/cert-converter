@@ -18,8 +18,7 @@ import (
 	"github.com/cplieger/go/textsafe"
 )
 
-// Marker is the suffix that marks a cut inventory from CapJoin, and the marker
-// internal/convert hands textsafe for the same purpose.
+// Marker is the truncation suffix CapJoin and internal/convert hand textsafe.
 const Marker = "...(truncated)"
 
 // Path makes one filesystem-derived string safe to emit as a log attribute.
@@ -32,7 +31,9 @@ func Path(s string) string {
 // Budget: each name and separator is capped on a rune boundary to what is left of the
 // budget BEFORE it is sanitized, so a hostile tree bounds the sanitizer's work as well
 // as the attribute, and the inventory is never materialised whole. The first write the
-// budget refuses ends the walk, since every later one would be refused too.
+// budget refuses ends the walk, since every later one would be refused too. A cut
+// inventory ends in Marker, unless limit is too small to hold it whole, when the cut
+// text carries no marker.
 func CapJoin(names []string, limit int) string {
 	budget := textsafe.NewSingleLineBudget(limit, Marker)
 	for i, name := range names {

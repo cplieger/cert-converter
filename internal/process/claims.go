@@ -78,7 +78,7 @@ func decodeClaims(data []byte) (map[string]stemClaim, error) {
 		return nil, fmt.Errorf("%w: not valid JSON of the record's shape", errClaimsInvalid)
 	}
 	if record.Version != claimsVersion {
-		return nil, fmt.Errorf("%w: version %d, want %d", errClaimsInvalid, record.Version, claimsVersion)
+		return nil, fmt.Errorf("%w: an unsupported record version, want %d", errClaimsInvalid, claimsVersion)
 	}
 	for stem, claim := range record.Stems {
 		if err := validClaim(stem, claim); err != nil {
@@ -101,8 +101,10 @@ func validClaim(stem string, claim stemClaim) error {
 		return fmt.Errorf("%w: a stem lists its members out of order", errClaimsInvalid)
 	}
 	for i, member := range claim.Members {
-		if !cleanLocal(member) || !layout.IsSource(member) || layout.FlatStem(layout.SourceStem(member)) != stem ||
-			(i > 0 && claim.Members[i-1] == member) {
+		if i > 0 && claim.Members[i-1] == member {
+			return fmt.Errorf("%w: member %d of a stem repeats the one before it", errClaimsInvalid, i+1)
+		}
+		if !cleanLocal(member) || !layout.IsSource(member) || layout.FlatStem(layout.SourceStem(member)) != stem {
 			return fmt.Errorf("%w: member %d of a stem is not one of that stem's sources", errClaimsInvalid, i+1)
 		}
 	}
