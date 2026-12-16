@@ -17,28 +17,17 @@ import (
 // scan for as long as an orphan exists, so the bound is what keeps a permanent
 // multi-kilobyte line out of the log.
 //
-// The properties are stated over the SANITIZED join rather than by re-deriving the cut,
-// so they cannot be satisfied by re-implementing the function under test: the sample is
-// a byte-prefix of logtext.Path of the join (no name is ever rewritten beyond the
-// sanitizing gate), it is untouched when the sanitized join fits the budget, and past
-// the budget it is marked, bounded, and cut no further back than one rune.
-//
-// The sanitized join is the oracle rather than the raw one because /output is untrusted
-// (this is a public image, so a co-writer on that mount chooses the names this walk
-// enumerates), and it is what makes these properties see the ORDER the two steps run
-// in: sanitize first, cap second. Cap counts the SANITIZED bytes, so capping first would
-// leave a sample whose kept length falls short of the budget by a whole run of collapsed
-// multi-byte controls, which the minimum-kept property below refuses.
-//
-// The generator draws each path from ONE fill rune, and the fill set carries the two
-// classes that make an untrusted name a record-integrity problem (LF and
-// U+202E RIGHT-TO-LEFT OVERRIDE, both legal bytes in a POSIX filename) beside ordinary
-// single- and multi-byte runes, so a build that drops the sanitizing gate fails the
-// prefix property instead of passing on ASCII fixtures.
-//
-// Lengths are drawn and the paths built from them, deliberately: rapid's own string
-// generator is small-biased and never joins to more than maxLoggedOrphanBytes, so a
-// property built on rapid.String() alone passes on a build with no byte cap at all.
+// The properties are stated over the joins rather than by re-deriving the cut, so they
+// cannot be satisfied by re-implementing the function under test: the sample is a
+// byte-prefix of logtext.Path of the join (no name is ever rewritten beyond the
+// sanitizing gate), it never exceeds the budget with the marker inside, an unmarked
+// sample is the whole sanitized join, and, for these valid UTF-8 names, a sample whose
+// RAW join fits the budget is never cut and a cut one covers at least the budget's
+// worth of RAW bytes less the marker and one rune. Invalid UTF-8, which the gate grows,
+// is the fuzz target's. The raw cover is the
+// cap-first order textsafe's Budget promises (/output is untrusted, so the sanitizer
+// never walks more than the budget allows): a sample of collapsed multi-byte controls
+// may print fewer bytes than the budget, but it never consumed fewer input bytes.
 func TestSampleOrphanPaths_properties(t *testing.T) {
 	t.Parallel()
 	rapid.Check(t, func(rt *rapid.T) {
@@ -47,7 +36,8 @@ func TestSampleOrphanPaths_properties(t *testing.T) {
 		// Multi-byte fill runes, so the cut offset lands inside a rune: the partial-rune
 		// tail textsafe.CapBytes exists to prevent is invisible to a byte-count bound.
 		// The last two are the hostile classes: each collapses to one ASCII space, so a
-		// sample built from them also moves the cut offset the sanitizing gate feeds Cap.
+		// sample built from them prints fewer bytes than it consumed, which the raw-cover
+		// property below accounts for.
 		fill := []rune{'a', 'é', '→', '\n', '\u202e'}
 		paths := make([]string, 0, len(lengths))
 		for i, n := range lengths {
@@ -56,7 +46,8 @@ func TestSampleOrphanPaths_properties(t *testing.T) {
 
 		got := sampleOrphanPaths(paths)
 
-		full := logtext.Path(strings.Join(paths, ","))
+		raw := strings.Join(paths, ",")
+		full := logtext.Path(raw)
 
 		if !utf8.ValidString(got) {
 			rt.Fatalf("sampleOrphanPaths(%d paths) rendered invalid UTF-8: a cut split a rune", len(paths))
@@ -66,24 +57,37 @@ func TestSampleOrphanPaths_properties(t *testing.T) {
 			rt.Fatalf("sampleOrphanPaths(%d paths) kept %d bytes that are not a prefix of the sanitized joined sample: a name was rewritten, or the sanitizing gate was skipped",
 				len(paths), len(kept))
 		}
-		if len(full) <= maxLoggedOrphanBytes {
+		if len(got) > maxLoggedOrphanBytes {
+			rt.Fatalf("sampleOrphanPaths(%d paths joining to %d raw bytes) rendered %d bytes, want at most %d: the marker is charged inside the budget",
+				len(paths), len(raw), len(got), maxLoggedOrphanBytes)
+		}
+		if !strings.HasSuffix(got, logtext.Marker) {
 			if got != full {
-				rt.Fatalf("sampleOrphanPaths(%d paths joining to %d sanitized bytes) rendered %d bytes, want the sanitized sample untouched below the budget",
-					len(paths), len(full), len(got))
+				rt.Fatalf("sampleOrphanPaths(%d paths joining to %d raw bytes) rendered %d unmarked bytes, want an unmarked sample to be the whole sanitized join: a reader cannot tell the list was cut",
+					len(paths), len(raw), len(got))
 			}
 			return
 		}
-		if !strings.Contains(got, logtext.Marker) {
-			rt.Fatalf("sampleOrphanPaths(%d paths joining to %d sanitized bytes) rendered %d bytes with no %q marker: a reader cannot tell the list was cut",
-				len(paths), len(full), len(got), logtext.Marker)
+		if len(raw) <= maxLoggedOrphanBytes {
+			rt.Fatalf("sampleOrphanPaths(%d paths joining to %d raw bytes) was cut, want the sample whole when the raw join fits the budget",
+				len(paths), len(raw))
 		}
-		if maxLen := maxLoggedOrphanBytes + len(logtext.Marker); len(got) > maxLen {
-			rt.Fatalf("sampleOrphanPaths(%d paths joining to %d sanitized bytes) rendered %d bytes, want at most %d",
-				len(paths), len(full), len(got), maxLen)
-		}
-		if minKept := maxLoggedOrphanBytes - (utf8.UTFMax - 1); len(kept) < minKept {
-			rt.Fatalf("sampleOrphanPaths(%d paths joining to %d sanitized bytes) kept only %d bytes, want at least %d: the rune backoff must not discard more than one rune, and the cut must count sanitized bytes",
-				len(paths), len(full), len(kept), minKept)
+		if minCovered, covered := maxLoggedOrphanBytes-len(logtext.Marker)-(utf8.UTFMax-1), rawCovered(raw, len(kept)); covered < minCovered {
+			rt.Fatalf("sampleOrphanPaths(%d paths joining to %d raw bytes) kept %d bytes covering %d raw bytes, want at least %d: the rune backoff must not discard more than one rune",
+				len(paths), len(raw), len(kept), covered, minCovered)
 		}
 	})
+}
+
+// rawCovered returns how many bytes of raw produce the first sanitizedLen bytes of
+// logtext.Path(raw). The gate maps one rune to one rune, so the walk is exact.
+func rawCovered(raw string, sanitizedLen int) int {
+	out := 0
+	for i, r := range raw {
+		if out >= sanitizedLen {
+			return i
+		}
+		out += len(logtext.Path(string(r)))
+	}
+	return len(raw)
 }

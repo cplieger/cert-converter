@@ -26,29 +26,6 @@ func TestReadMountInfo_decodesEscapedPaths(t *testing.T) {
 	}
 }
 
-func TestPathContains_respectsPathBoundaries(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name         string
-		parent       string
-		child        string
-		wantContains bool
-	}{
-		{name: "same", parent: "/a", child: "/a", wantContains: true},
-		{name: "descendant", parent: "/a", child: "/a/b", wantContains: true},
-		{name: "root", parent: "/", child: "/a", wantContains: true},
-		{name: "prefix is not ancestor", parent: "/a", child: "/ab", wantContains: false},
-		{name: "sibling", parent: "/a/b", child: "/a/c", wantContains: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := pathContains(tc.parent, tc.child); got != tc.wantContains {
-				t.Errorf("pathContains(%q, %q) = %v, want %v", tc.parent, tc.child, got, tc.wantContains)
-			}
-		})
-	}
-}
-
 // TestResolvePhysicalPath_innermostMountWins pins that a path is attributed to
 // the deepest mount containing it, not to a parent mount it also lies beneath:
 // a bind mount's device and root are what make two unrelated container paths

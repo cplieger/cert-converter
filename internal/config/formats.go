@@ -13,6 +13,7 @@ import (
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
 	"github.com/cplieger/go/envx/v3"
 	"github.com/cplieger/go/masked"
+	"github.com/cplieger/go/pathinside"
 )
 
 // resolveFormats reads OUTPUT_FORMATS and reports the position of every token the
@@ -99,18 +100,13 @@ func resolveExcludePaths(lifecycle outputpolicy.Lifecycle) (layout.ExcludeSet, o
 
 // validExcludePath reports whether one entry is a usable root-relative path.
 // The confined *os.Root already makes an escape impossible, so this guard is
-// about the entry meaning what the operator thinks it means: an absolute path
-// or a traversing one can never match a root-relative walk path, so it would
-// silently exclude nothing.
+// about the entry meaning what the operator thinks it means: an absolute or
+// escaping entry can never match a root-relative walk path. The ".." component is
+// judged as written, before cleaning, so "a/../b" is refused as the remediation
+// says rather than silently read as "b"; "." is refused rather than excluding the
+// whole tree.
 func validExcludePath(entry string) bool {
-	if path.IsAbs(entry) || strings.ContainsRune(entry, 0) {
-		return false
-	}
-	cleaned := path.Clean(entry)
-	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
-		return false
-	}
-	return true
+	return pathinside.IsLocalName(entry) && !pathinside.HasDotDot(entry) && path.Clean(entry) != "."
 }
 
 type resolvedInputPassword struct {

@@ -67,3 +67,47 @@ func TestOverlap_refusesAnUnresolvablePath(t *testing.T) {
 		})
 	}
 }
+
+// TestResolvePhysicalPath_mount_point_itself_and_root_only pins the two containment
+// edges the mount lookup relies on: a path that IS a mount point belongs to that
+// mount, and a path no other entry covers belongs to the "/" mount. It sits
+// here because the literal "/" mount point is absolute only on Unix.
+func TestResolvePhysicalPath_mount_point_itself_and_root_only(t *testing.T) {
+	t.Parallel()
+	mountPoint := t.TempDir()
+	resolvedMount, err := filepath.EvalSymlinks(mountPoint)
+	if err != nil {
+		t.Fatalf("setup: resolve mount point: %v", err)
+	}
+	slashed := filepath.ToSlash(resolvedMount)
+	for _, tc := range []struct {
+		name    string
+		entries []mountEntry
+		want    physicalPath
+	}{
+		{
+			name: "the mount point itself",
+			entries: []mountEntry{
+				{device: "0:1", root: "/", mountPoint: "/"},
+				{device: "8:1", root: "/volumes/data", mountPoint: slashed},
+			},
+			want: physicalPath{device: "8:1", root: "/volumes/data"},
+		},
+		{
+			name:    "covered by / alone",
+			entries: []mountEntry{{device: "0:1", root: "/", mountPoint: "/"}},
+			want:    physicalPath{device: "0:1", root: slashed},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := resolvePhysicalPath(mountPoint, tc.entries)
+			if err != nil {
+				t.Fatalf("resolvePhysicalPath(%q) error = %v", mountPoint, err)
+			}
+			if got != tc.want {
+				t.Errorf("resolvePhysicalPath(%q) = %+v, want %+v", mountPoint, got, tc.want)
+			}
+		})
+	}
+}

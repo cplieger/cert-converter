@@ -19,57 +19,55 @@ func TestMarker(t *testing.T) {
 	}
 }
 
-// TestCap_does_not_sanitize pins the split this package is organised around: Cap
-// bounds and marks, Path rewrites, and CapJoin — the one helper that needs both —
-// composes them in that order (sanitize, then cap) as it accumulates. Folding
-// sanitizing into Cap would move the marker's budget, which is the placement CapJoin's
-// per-element accounting is written against — so the separation has to be asserted, not
-// left to a comment.
-//
-// It drives the CUT path, not only the early return: a control rune sits inside the
-// retained prefix and the whole result is compared byte for byte. An input at the limit
-// asserts nothing here, because an implementation that sanitized only the text it cut
-// would satisfy it.
-func TestCap_does_not_sanitize(t *testing.T) {
+// TestCapJoin_leaves_an_inventory_inside_the_budget_untouched pins the ordinary case:
+// a list that fits is the plain comma join, unmarked, so the bound changes no
+// operator's query key on a normal report.
+func TestCapJoin_leaves_an_inventory_inside_the_budget_untouched(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		in    string
-		limit int
-		want  string
-	}{
-		{"within the limit", "a\nb", 3, "a\nb"},
-		{"cut, with the control rune inside the kept prefix", "a\nbc", 3, "a\nb" + logtext.Marker},
-	} {
-		if got := logtext.Cap(tc.in, tc.limit); got != tc.want {
-			t.Errorf("Cap(%q, %d) = %q, want %q (%s): Cap bounds text, Path is what rewrites it",
-				tc.in, tc.limit, got, tc.want, tc.name)
-		}
+	names := []string{"example.com/fullchain.pfx", "héllo.crt", "日本語.pfx"}
+	want := strings.Join(names, ",")
+	if got := logtext.CapJoin(names, len(want)); got != want {
+		t.Errorf("CapJoin(%q, %d) = %q, want the plain join %q", names, len(want), got, want)
 	}
 }
 
-// TestCap_backs_the_cut_off_to_a_rune_start pins the rune-boundary backoff: a cut
-// inside a multi-byte rune would mint the partial-UTF-8 tail the app's sanitizing
-// exists to remove. The limit deliberately falls mid-rune (3-byte runes, limit 8).
-func TestCap_backs_the_cut_off_to_a_rune_start(t *testing.T) {
+// TestCapJoin_sanitizes_every_name pins the gate inside the join: a name from an
+// untrusted tree reaches the attribute rewritten exactly as Path rewrites it.
+func TestCapJoin_sanitizes_every_name(t *testing.T) {
 	t.Parallel()
-	const limit = 8
-	s := strings.Repeat("日", 6) // 18 bytes, none of them ending at byte 8
+	names := []string{"a\nb.crt", "c\u202ed.pfx", "e\xfff.pfx"}
+	want := logtext.Path(strings.Join(names, ","))
+	if got := logtext.CapJoin(names, 1024); got != want {
+		t.Errorf("CapJoin(%q, 1024) = %q, want %q: every name passes the Path gate", names, got, want)
+	}
+}
 
-	got := logtext.Cap(s, limit)
+// TestCapJoin_charges_the_marker_inside_the_budget pins the bound past the budget:
+// the attribute is at most limit bytes WITH the marker, valid UTF-8, marked, and a
+// prefix of the sanitized join. The names are three-byte runes and the limit is not a
+// multiple of three, so the cut falls inside a rune and must back off.
+func TestCapJoin_charges_the_marker_inside_the_budget(t *testing.T) {
+	t.Parallel()
+	const limit = 64
+	names := []string{strings.Repeat("日", 10), strings.Repeat("→", 40)}
+
+	got := logtext.CapJoin(names, limit)
 
 	kept, ok := strings.CutSuffix(got, logtext.Marker)
 	if !ok {
-		t.Fatalf("Cap(%d-byte text, %d) = %q, want it to name the cut with %q", len(s), limit, got, logtext.Marker)
+		t.Fatalf("CapJoin(%d-byte inventory, %d) = %q, want it marked with %q", len(strings.Join(names, ",")), limit, got, logtext.Marker)
 	}
-	if !utf8.ValidString(kept) {
-		t.Errorf("Cap kept %q, which is not valid UTF-8: the cut must back off to a rune start", kept)
+	if len(got) > limit {
+		t.Errorf("CapJoin(..., %d) rendered %d bytes, want at most the limit: the marker is charged inside it", limit, len(got))
 	}
-	if len(kept) > limit {
-		t.Errorf("Cap kept %d bytes, want at most the %d-byte limit", len(kept), limit)
+	if !utf8.ValidString(got) {
+		t.Errorf("CapJoin(..., %d) = %q, which is not valid UTF-8: the cut must back off to a rune start", limit, got)
 	}
-	if want := strings.Repeat("日", 2); kept != want {
-		t.Errorf("Cap kept %q, want the maximal complete-rune prefix %q", kept, want)
+	if full := logtext.Path(strings.Join(names, ",")); !strings.HasPrefix(full, kept) {
+		t.Errorf("CapJoin(..., %d) kept %q, want a prefix of the sanitized join", limit, kept)
+	}
+	if minKept := limit - len(logtext.Marker) - (utf8.UTFMax - 1); len(kept) < minKept {
+		t.Errorf("CapJoin(..., %d) kept %d bytes, want at least %d: the rune backoff discards at most one rune", limit, len(kept), minKept)
 	}
 }
 
@@ -127,40 +125,42 @@ func TestPath_rewrites_the_unsafe_classes_and_leaves_ordinary_names_alone(t *tes
 	}
 }
 
+// TestCapJoin_caps_before_it_sanitizes pins the order textsafe's Budget exists for:
+// each name is cut to the budget's remaining RAW bytes before the sanitizer walks it.
+// Twelve U+202E runes are 36 raw bytes against a 32-byte budget, so ten of them are
+// kept and each becomes one space; a sanitize-first join would collapse all twelve to
+// twelve bytes and fit whole.
+func TestCapJoin_caps_before_it_sanitizes(t *testing.T) {
+	t.Parallel()
+	got := logtext.CapJoin([]string{strings.Repeat("\u202e", 12)}, 32)
+	if want := strings.Repeat(" ", 10) + logtext.Marker; got != want {
+		t.Errorf("CapJoin(12 x U+202E, 32) = %q, want %q: the cap runs on the raw bytes first", got, want)
+	}
+}
+
 // TestMarker_names_the_cut_in_both_paths pins the sharing this package exists for,
 // from the shared leaf's own side. Two consumers bound text with this marker and must
-// not drift on the wording: CapJoin caps a path inventory with Cap (after sanitizing
-// each name with Path — Cap is the non-sanitizing half of that pair because CapJoin
-// charges the marker's placement itself), and internal/convert hands the same const to
-// textsafe.SanitizeSingleLineCapped for certificate-derived text.
-//
-// What the two do NOT share is where the marker's bytes are charged, and that is
-// asserted rather than left implicit: Cap appends it after the cut, while the library
-// charges it against the limit. Same wording, two budgets.
+// not drift on the wording or on where its bytes are charged: CapJoin caps a path
+// inventory under textsafe's Budget, and internal/convert hands the same const to
+// textsafe.SanitizeSingleLineCapped for certificate-derived text. Both charge the
+// marker against the limit.
 func TestMarker_names_the_cut_in_both_paths(t *testing.T) {
 	t.Parallel()
 	const limit = 32
 	long := strings.Repeat("a", 200)
 
-	capped := logtext.Cap(long, limit)
-	if !strings.HasSuffix(capped, logtext.Marker) {
-		t.Errorf("Cap(200 bytes, %d) = %q, want it to end in %q", limit, capped, logtext.Marker)
-	}
-	if want := limit + len(logtext.Marker); len(capped) != want {
-		t.Errorf("Cap(200 bytes, %d) is %d bytes, want %d: this path appends the marker AFTER the cut",
-			limit, len(capped), want)
-	}
-
-	sanitized, cut := textsafe.SanitizeSingleLineCapped(long, limit, logtext.Marker)
-	if !cut {
-		t.Errorf("SanitizeSingleLineCapped(200 bytes, %d) reported no cut, want one", limit)
-	}
-	if !strings.HasSuffix(sanitized, logtext.Marker) {
-		t.Errorf("SanitizeSingleLineCapped(200 bytes, %d) = %q, want the SAME marker %q as Cap: one condition, one vocabulary",
-			limit, sanitized, logtext.Marker)
-	}
-	if len(sanitized) > limit {
-		t.Errorf("SanitizeSingleLineCapped(200 bytes, %d) is %d bytes, want at most the limit: that path charges the marker against it",
-			limit, len(sanitized))
+	for _, tc := range []struct {
+		name string
+		got  string
+	}{
+		{"CapJoin", logtext.CapJoin([]string{long}, limit)},
+		{"SanitizeSingleLineCapped", func() string { s, _ := textsafe.SanitizeSingleLineCapped(long, limit, logtext.Marker); return s }()},
+	} {
+		if !strings.HasSuffix(tc.got, logtext.Marker) {
+			t.Errorf("%s(200 bytes, %d) = %q, want it to end in %q: one condition, one vocabulary", tc.name, limit, tc.got, logtext.Marker)
+		}
+		if len(tc.got) > limit {
+			t.Errorf("%s(200 bytes, %d) is %d bytes, want at most the limit: the marker is charged against it", tc.name, limit, len(tc.got))
+		}
 	}
 }

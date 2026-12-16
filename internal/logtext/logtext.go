@@ -2,14 +2,13 @@
 // truncation marker for text headed for a diagnostic, deliberately louder than
 // textsafe's own "...", so an operator can tell a cut record from one that ends
 // there; the sanitizing gate every filesystem-derived log attribute passes through
-// (Path); the byte-bounding helper that does NOT sanitize (Cap); and the path-inventory
-// renderer that composes both (CapJoin); and Positions, which names a rejected entry
-// or argument by where it sits instead of by its text.
+// (Path); the bounded path-inventory renderer (CapJoin); and Positions, which names a
+// rejected entry or argument by where it sits instead of by its text.
 //
 // The rule its four consumers follow, stated once so a reader can check it: in main,
 // internal/process, internal/watch and internal/mounts every `"error"` attribute is
 // emitted as Path(err.Error()) at the log site, without consulting where the value came
-// from — an error's text is filesystem-derived wherever the filesystem reached it.
+// from: an error's text is filesystem-derived wherever the filesystem reached it.
 package logtext
 
 import (
@@ -19,8 +18,7 @@ import (
 	"github.com/cplieger/go/textsafe"
 )
 
-// Marker is appended to any text Cap had to cut, and is the marker internal/convert
-// hands textsafe for the same purpose.
+// Marker is the truncation suffix CapJoin and internal/convert hand textsafe.
 const Marker = "...(truncated)"
 
 // Path makes one filesystem-derived string safe to emit as a log attribute.
@@ -28,36 +26,26 @@ func Path(s string) string {
 	return textsafe.SanitizeSingleLine(s)
 }
 
-// Cap bounds s to limit BYTES, backing the cut off to a rune start, and names the
-// cut with Marker.
-func Cap(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	return textsafe.CapBytes(s, limit) + Marker
-}
-
 // CapJoin renders an inventory of filesystem-derived names as one comma-separated log
-// attribute of at most limit bytes plus Marker: every name passes the Path gate as it is
-// appended and the budget is charged as the bytes accumulate, so an untrusted tree's
-// contribution to a sink is bounded BEFORE the whole inventory is materialised. Sanitizing
-// can grow a name (an invalid byte becomes the three-byte U+FFFD), so the name that
-// crosses the budget is cut on its sanitized bytes rather than dropped, and the sample
-// keeps the whole budget it was given.
+// attribute of at most limit bytes, Marker included, under textsafe's single-line
+// Budget: each name and separator is capped on a rune boundary to what is left of the
+// budget BEFORE it is sanitized, so a hostile tree bounds the sanitizer's work as well
+// as the attribute, and the inventory is never materialised whole. The first write the
+// budget refuses ends the walk, since every later one would be refused too. A cut
+// inventory ends in Marker, unless limit is too small to hold it whole, when the cut
+// text carries no marker.
 func CapJoin(names []string, limit int) string {
-	var joined strings.Builder
+	budget := textsafe.NewSingleLineBudget(limit, Marker)
 	for i, name := range names {
-		part := Path(name)
-		if i > 0 {
-			part = "," + part
-		}
-		if joined.Len()+len(part) > limit {
-			joined.WriteString(Cap(part, limit-joined.Len()))
+		if i > 0 && !budget.Write(",") {
 			break
 		}
-		joined.WriteString(part)
+		if !budget.Write(name) {
+			break
+		}
 	}
-	return joined.String()
+	text, _ := budget.Result()
+	return text
 }
 
 // Positions renders one-based positions as "2, 5", the form a rejection names a

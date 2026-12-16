@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"path"
-	"path/filepath"
 	"slices"
 
 	"github.com/cplieger/cert-converter/internal/layout"
@@ -17,6 +15,7 @@ import (
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
 	"github.com/cplieger/cert-converter/internal/scanbudget"
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/pathinside"
 )
 
 // claimsFile is the flat layout's ownership record, at the root of /output. A
@@ -29,10 +28,15 @@ const claimsFile = ".cert-converter-claims.json"
 // claimsVersion is the record format this build reads and writes.
 const claimsVersion = 1
 
-// claimsPathBytes bounds one path as the record stores it: PATH_MAX, times the
-// six bytes encoding/json may spend escaping one byte (\u00XX), plus the quotes,
-// separators and field names around it.
-const claimsPathBytes = 6*4096 + 64
+// maxClaimPathBytes is PATH_MAX, the longest path the /input walk can
+// enumerate. A stem or member past it names no input, so the record is refused
+// before such a name can reach the reaper's re-check or its log lines.
+const maxClaimPathBytes = 4096
+
+// claimsPathBytes bounds one path as the record stores it: maxClaimPathBytes,
+// times the six bytes encoding/json may spend escaping one byte (\u00XX), plus
+// the quotes, separators and field names around it.
+const claimsPathBytes = 6*maxClaimPathBytes + 64
 
 // claimsCeiling bounds the record for an /input walk of maxEntries entries: each
 // enumerated source appears at most once as a stem key, once as a member and once
@@ -65,7 +69,9 @@ func encodeClaims(claims map[string]stemClaim) ([]byte, error) {
 	return json.Marshal(claimRecord{Version: claimsVersion, Stems: claims})
 }
 
-// errClaimsInvalid marks a record that decoded but does not describe a flat tree.
+// errClaimsInvalid marks a record that does not describe a flat tree. Its
+// reasons are fixed words: the record sits in /output, whose co-writers choose
+// its stems and members, so no field of it reaches the error a log line carries.
 var errClaimsInvalid = errors.New("invalid ownership record")
 
 // decodeClaims parses and validates a stored record. Any invalid entry rejects
@@ -73,10 +79,11 @@ var errClaimsInvalid = errors.New("invalid ownership record")
 func decodeClaims(data []byte) (map[string]stemClaim, error) {
 	var record claimRecord
 	if err := json.Unmarshal(data, &record); err != nil {
-		return nil, err
+		// encoding/json's errors can name a map key the co-writer chose.
+		return nil, fmt.Errorf("%w: not valid JSON of the record's shape", errClaimsInvalid)
 	}
 	if record.Version != claimsVersion {
-		return nil, fmt.Errorf("%w: version %d, want %d", errClaimsInvalid, record.Version, claimsVersion)
+		return nil, fmt.Errorf("%w: an unsupported record version, want %d", errClaimsInvalid, claimsVersion)
 	}
 	for stem, claim := range record.Stems {
 		if err := validClaim(stem, claim); err != nil {
@@ -90,23 +97,30 @@ func decodeClaims(data []byte) (map[string]stemClaim, error) {
 }
 
 func validClaim(stem string, claim stemClaim) error {
-	if !cleanLocal(stem) || len(claim.Members) == 0 || !slices.IsSorted(claim.Members) {
-		return fmt.Errorf("%w: stem %q", errClaimsInvalid, stem)
+	switch {
+	case !cleanLocal(stem):
+		return fmt.Errorf("%w: a stem is not a clean relative name", errClaimsInvalid)
+	case len(claim.Members) == 0:
+		return fmt.Errorf("%w: a stem lists no members", errClaimsInvalid)
+	case !slices.IsSorted(claim.Members):
+		return fmt.Errorf("%w: a stem lists its members out of order", errClaimsInvalid)
 	}
 	for i, member := range claim.Members {
-		if !cleanLocal(member) || !layout.IsSource(member) || layout.FlatStem(layout.SourceStem(member)) != stem ||
-			(i > 0 && claim.Members[i-1] == member) {
-			return fmt.Errorf("%w: stem %q member %q", errClaimsInvalid, stem, member)
+		if i > 0 && claim.Members[i-1] == member {
+			return fmt.Errorf("%w: member %d of a stem repeats the one before it", errClaimsInvalid, i+1)
+		}
+		if !cleanLocal(member) || !layout.IsSource(member) || layout.FlatStem(layout.SourceStem(member)) != stem {
+			return fmt.Errorf("%w: member %d of a stem is not one of that stem's sources", errClaimsInvalid, i+1)
 		}
 	}
 	if claim.Owner != "" && !slices.Contains(claim.Members, claim.Owner) {
-		return fmt.Errorf("%w: stem %q owner %q is not a member", errClaimsInvalid, stem, claim.Owner)
+		return fmt.Errorf("%w: a stem's owner is not one of its members", errClaimsInvalid)
 	}
 	return nil
 }
 
 func cleanLocal(rel string) bool {
-	return filepath.IsLocal(rel) && path.Clean(rel) == rel
+	return len(rel) <= maxClaimPathBytes && pathinside.IsLocalName(rel) && pathinside.IsCanonical(rel)
 }
 
 // readClaims reads the stored record. found is false when there is none.

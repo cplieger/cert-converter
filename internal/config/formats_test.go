@@ -108,12 +108,13 @@ func TestLoad_wiresOutputFormatsAndLayout(t *testing.T) {
 
 func TestLoad_wiresInputExcludePaths(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		raw         string
-		wantPaths   []string
-		wantExclude []string
-		wantKeep    []string
-		wantWarning string
+		name          string
+		raw           string
+		wantPaths     []string
+		wantExclude   []string
+		wantKeep      []string
+		wantWarning   string
+		wantPositions string
 	}{
 		{name: "unset excludes nothing", wantKeep: []string{"clients/identity.crt"}},
 		{
@@ -141,6 +142,14 @@ func TestLoad_wiresInputExcludePaths(t *testing.T) {
 			wantExclude: []string{"clients/eu/identity.crt"},
 			wantKeep:    []string{"clients/us/identity.crt"},
 			wantWarning: "INPUT_EXCLUDE_PATHS contains entries that are not usable relative paths",
+		},
+		{
+			name: "a written traversal is refused even when it cleans back inside", raw: "clients/eu,clients/../server",
+			wantPaths:     []string{"clients/eu"},
+			wantExclude:   []string{"clients/eu/identity.crt"},
+			wantKeep:      []string{"server/site.crt"},
+			wantWarning:   "INPUT_EXCLUDE_PATHS contains entries that are not usable relative paths",
+			wantPositions: "2",
 		},
 		{
 			name: "a self-referential entry is refused rather than excluding the whole tree", raw: ".",
@@ -176,6 +185,10 @@ func TestLoad_wiresInputExcludePaths(t *testing.T) {
 			if count := logs.CountLevel(slog.LevelWarn, tc.wantWarning); count != 1 {
 				t.Errorf("Load() logged %q %d times, want 1 (logs %v)", tc.wantWarning, count, logs.Messages())
 			}
+			if tc.wantPositions != "" && !logs.HasAttr(capture.Message(tc.wantWarning), "positions", tc.wantPositions) {
+				t.Errorf("Load(INPUT_EXCLUDE_PATHS=%q) did not name the refused entry as positions=%q (logs %v)",
+					tc.raw, tc.wantPositions, logs.Messages())
+			}
 		})
 	}
 }
@@ -194,6 +207,7 @@ func TestLoad_unusableExcludeEntryDisarmsSync(t *testing.T) {
 		{name: "every entry usable keeps sync", raw: "clients", wantLifecycle: outputpolicy.LifecycleSync},
 		{name: "an absolute entry disarms sync", raw: "/etc/ssl,clients", wantLifecycle: outputpolicy.LifecycleWarn, wantWarning: true},
 		{name: "a traversing entry disarms sync", raw: "../outside", wantLifecycle: outputpolicy.LifecycleWarn, wantWarning: true},
+		{name: "a written traversal disarms sync", raw: "clients,clients/../server", wantLifecycle: outputpolicy.LifecycleWarn, wantWarning: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateFormatConfig(t)
