@@ -50,7 +50,7 @@ The record carries two things across a restart. A name collision stays a collisi
 An output whose input sits behind an unreadable folder or an unresolvable symlink is kept. Outputs of a format you switched off, or laid out for another `OUTPUT_LAYOUT`, are removed as before. That removal rests on the setting, not on a source being gone.
 
 - Deleting the file is safe. The next scan rebuilds it. When `/output` already holds outputs, a WARN with `condition=claims_rebuilt` says that an output whose input that scan cannot reach is not protected during it.
-- A file cert-converter cannot use draws one WARN with `condition=claims_unreadable` at start. That covers a file that is unreadable, damaged, too large, from an unknown version or not a regular file. The process then starts from an empty record and replaces the file at the next change.
+- A file cert-converter cannot use draws one WARN with `condition=claims_unreadable` at start. That covers a file that is unreadable, damaged, too large, from an unknown version or not a regular file. The process then starts from an empty record and replaces the file at the next change. As with a deleted file, an output whose input that scan cannot reach is not protected during it.
 - A failed write draws a standing WARN with `condition=claims_unwritable`. The running process keeps using its record in memory and retries at the next scan. A restart before a write succeeds forgets which input owns each output.
 - None of these affects health or a scan count.
 - The file is never removed, counted or reported as an output, and apps that read `/output` can ignore it.

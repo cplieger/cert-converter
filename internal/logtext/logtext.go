@@ -1,14 +1,16 @@
 // Package logtext holds this app's log-boundary text helpers: the app-wide
 // truncation marker for text headed for a diagnostic, deliberately louder than
 // textsafe's own "...", so an operator can tell a cut record from one that ends
-// there; the sanitizing gate every filesystem-derived log attribute passes through
-// (Path); the bounded path-inventory renderer (CapJoin); and Positions, which names a
-// rejected entry or argument by where it sits instead of by its text.
+// there; MaxAttrBytes, the bound on one attribute; the sanitizing and capping gate
+// every filesystem-derived log attribute passes through (Path); the bounded
+// path-inventory renderer (CapJoin); and Positions, which names a rejected entry or
+// argument by where it sits instead of by its text.
 //
 // The rule its four consumers follow, stated once so a reader can check it: in main,
-// internal/process, internal/watch and internal/mounts every `"error"` attribute is
-// emitted as Path(err.Error()) at the log site, without consulting where the value came
-// from: an error's text is filesystem-derived wherever the filesystem reached it.
+// internal/process, internal/watch and internal/mounts every attribute whose text the
+// app did not write itself (a path, an error's text, a certificate-derived detail) is
+// emitted as Path(text) or CapJoin(names, MaxAttrBytes) at the log site, without
+// consulting where the value came from, so no such attribute exceeds MaxAttrBytes.
 package logtext
 
 import (
@@ -18,12 +20,19 @@ import (
 	"github.com/cplieger/go/textsafe"
 )
 
-// Marker is the truncation suffix CapJoin and internal/convert hand textsafe.
+// Marker is the truncation suffix Path, CapJoin and internal/convert hand textsafe.
 const Marker = "...(truncated)"
 
-// Path makes one filesystem-derived string safe to emit as a log attribute.
+// MaxAttrBytes bounds one log attribute, Marker included: the /input walk opens one
+// component at a time, so a name a co-writer chooses has no length limit, and the
+// records naming it repeat on every scan.
+const MaxAttrBytes = 4096
+
+// Path makes one filesystem-derived string safe to emit as a log attribute: it is
+// capped to MaxAttrBytes before it is sanitized, and a cut value ends in Marker.
 func Path(s string) string {
-	return textsafe.SanitizeSingleLine(s)
+	text, _ := textsafe.SanitizeSingleLineCapped(s, MaxAttrBytes, Marker)
+	return text
 }
 
 // CapJoin renders an inventory of filesystem-derived names as one comma-separated log

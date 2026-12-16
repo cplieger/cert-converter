@@ -359,12 +359,6 @@ func (w *Watcher) watchMode(ctx context.Context, watcher *fsnotify.Watcher) erro
 	return w.scanThenWatch(ctx, watcher)
 }
 
-// maxLoggedWatchSetBytes caps the rendered watch-set inventory by BYTES, the bound its
-// /output sibling (maxLoggedOrphanBytes) carries: the element count is bounded only by the
-// walk's entry budget and the element bytes are a co-writer's choice on an untrusted tree.
-// The scale is not lost to the cut, because the record carries `count`.
-const maxLoggedWatchSetBytes = 4096
-
 // logWatchSet emits the watched directories at Debug, with the size of the set beside the
 // bounded inventory so every record carrying it — including the re-sync tail below, which
 // repeats on the fallback cadence and on every recovery path — states the scale.
@@ -376,7 +370,7 @@ func logWatchSet(ctx context.Context, watcher *fsnotify.Watcher) {
 	// log (logtext.CapJoin); the registered paths themselves are untouched.
 	dirs := watcher.WatchList()
 	slog.Debug("fsnotify watch set",
-		"count", len(dirs), "directories", logtext.CapJoin(dirs, maxLoggedWatchSetBytes))
+		"count", len(dirs), "directories", logtext.CapJoin(dirs, logtext.MaxAttrBytes))
 }
 
 // scanThenWatch scans once with the watch set already live and then runs the

@@ -441,7 +441,7 @@ func TestLogScanOutcome_flags_an_input_tree_whose_certs_partially_lack_a_key(t *
 		{errors.New("permission denied"), "an aborted scan stays quiet", ScanResult{Total: 2, Converted: 1, Orphan: 1}, false, ""},
 		{context.Canceled, "a shutdown-cancelled scan stays quiet", ScanResult{Total: 2, Converted: 1, Orphan: 1}, false, ""},
 		{
-			fmt.Errorf("%w: stopped at 3 entries (a.crt)", errScanBudgetExceeded),
+			fmt.Errorf("%w: stopped at 3 entries", errScanBudgetExceeded),
 			"an entry-budget stop reports the missing keys it observed",
 			ScanResult{Total: 2, Converted: 1, Orphan: 1},
 			true, "1",
@@ -536,7 +536,7 @@ func TestLogScanOutcome_reports_observed_per_path_counts_when_the_entry_budget_s
 		emptyTreeMsg  = "no certificate sources found under the input root"
 		allOrphanMsg  = "every PEM certificate under the input root is missing its sibling .key"
 	)
-	budgetErr := fmt.Errorf("%w: stopped at 3 entries (a.crt)", errScanBudgetExceeded)
+	budgetErr := fmt.Errorf("%w: stopped at 3 entries", errScanBudgetExceeded)
 
 	for _, tt := range []struct {
 		walkErr        error

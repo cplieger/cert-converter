@@ -53,6 +53,7 @@ cert-converter writes logfmt records to standard error, with every timestamp in 
 - Under the flat layout, three WARNs report the [ownership record](output-files.md#flat-ownership-record). `claims_rebuilt` and `claims_unreadable` are logged once at start, and `claims_unwritable` is a standing problem. None of them affects health or a count, and no alert rule reads them.
 - With `METRICS_LISTEN_ADDR` set, each request to the listener writes an `http` record, at Debug for `/metrics`, `/healthz` and `/readyz` and at `INFO` for any other path.
 - Look for a `remediation` field on warnings and errors. When present, it names the action to take.
+- A field that carries a path, an error or a list of paths is at most 4096 bytes. A longer one is cut and ends in `...(truncated)`.
 
 `scan complete` closes every scan that is not cut short by a shutdown, and the log rules read it, so keep `LOG_LEVEL` at `info` if you use them. [Scan counts and the scan complete record](scan-counts.md) lists its fields and how the counts behave across a partial scan.
 

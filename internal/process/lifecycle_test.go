@@ -336,9 +336,9 @@ func TestSampleOrphanPaths_bounds_the_sample_by_bytes(t *testing.T) {
 			paths = append(paths, fmt.Sprintf("example.com/host%02d/fullchain.pfx", i))
 		}
 		want := strings.Join(paths, ",")
-		if len(want) > maxLoggedOrphanBytes {
+		if len(want) > logtext.MaxAttrBytes {
 			t.Fatalf("setup: %d realistic paths render to %d bytes, which is not below the %d-byte budget this case is about",
-				len(paths), len(want), maxLoggedOrphanBytes)
+				len(paths), len(want), logtext.MaxAttrBytes)
 		}
 		got := sampleOrphanPaths(paths)
 		if got != want {
@@ -352,21 +352,21 @@ func TestSampleOrphanPaths_bounds_the_sample_by_bytes(t *testing.T) {
 	})
 
 	// Multi-byte names, deliberately: every rune here is three bytes and
-	// maxLoggedOrphanBytes is not a multiple of three, so the cut offset lands INSIDE a
+	// logtext.MaxAttrBytes is not a multiple of three, so the cut offset lands INSIDE a
 	// rune. A naive slice would leave a partial-rune tail whose raw 0x80-0x9F bytes a
 	// non-UTF-8 terminal reads as C1 escape introducers, which is the class
 	// textsafe.CapBytes exists to prevent.
 	t.Run("an oversized sample is cut on a rune boundary and marked", func(t *testing.T) {
 		t.Parallel()
-		paths := []string{strings.Repeat("→", maxLoggedOrphanBytes) + "/leaf.pfx"}
+		paths := []string{strings.Repeat("→", logtext.MaxAttrBytes) + "/leaf.pfx"}
 		got := sampleOrphanPaths(paths)
 		if !strings.HasSuffix(got, logtext.Marker) {
 			t.Errorf("sampleOrphanPaths(one %d-byte path) rendered %d bytes without the %q marker: a reader cannot tell the list was cut",
 				len(paths[0]), len(got), logtext.Marker)
 		}
-		if len(got) > maxLoggedOrphanBytes {
+		if len(got) > logtext.MaxAttrBytes {
 			t.Errorf("sampleOrphanPaths(one %d-byte path) rendered %d bytes, want at most %d: the marker is charged inside the budget",
-				len(paths[0]), len(got), maxLoggedOrphanBytes)
+				len(paths[0]), len(got), logtext.MaxAttrBytes)
 		}
 		if !utf8.ValidString(got) {
 			t.Errorf("sampleOrphanPaths(one %d-byte path) rendered invalid UTF-8: the cut split a rune", len(paths[0]))
@@ -379,7 +379,7 @@ func TestSampleOrphanPaths_bounds_the_sample_by_bytes(t *testing.T) {
 		// The rune backoff may discard up to utf8.UTFMax-1 bytes below what the marker
 		// leaves of the budget and no more; a cap that threw away much more would be a
 		// silent second truncation.
-		if minKept := maxLoggedOrphanBytes - len(logtext.Marker) - (utf8.UTFMax - 1); len(kept) < minKept {
+		if minKept := logtext.MaxAttrBytes - len(logtext.Marker) - (utf8.UTFMax - 1); len(kept) < minKept {
 			t.Errorf("sampleOrphanPaths(one %d-byte path) kept only %d bytes, want at least %d: the rune backoff must not discard more than one rune",
 				len(paths[0]), len(kept), minKept)
 		}
@@ -429,8 +429,8 @@ func TestStoreReconcile_oversized_orphan_sample_keeps_the_count(t *testing.T) {
 	if !strings.HasSuffix(paths, logtext.Marker) {
 		t.Errorf("orphan report logged a %d-byte paths attribute without the %q marker", len(paths), logtext.Marker)
 	}
-	if len(paths) > maxLoggedOrphanBytes {
-		t.Errorf("orphan report logged a %d-byte paths attribute, want at most %d", len(paths), maxLoggedOrphanBytes)
+	if len(paths) > logtext.MaxAttrBytes {
+		t.Errorf("orphan report logged a %d-byte paths attribute, want at most %d", len(paths), logtext.MaxAttrBytes)
 	}
 }
 
@@ -2467,7 +2467,7 @@ func TestStoreReconcile_names_a_certificate_recheck_it_could_not_make(t *testing
 // operator runs a quiet daemon at — private-key bundles disappeared silently while only
 // the FAILURES of orphan removal were loud. One structured record per deletion-bearing
 // scan carries the count and the paths, through the SAME bounded sample the orphan report
-// uses (sampleOrphanPaths, bounded at maxLoggedOrphanBytes) so
+// uses (sampleOrphanPaths, bounded at logtext.MaxAttrBytes) so
 // a tree that lost many certificates at once cannot turn the audit into a multi-kilobyte
 // line. Serial: it swaps waitBeforeReap and slog.Default.
 func TestStoreReconcile_audits_deletions_once_per_scan_at_warn(t *testing.T) {

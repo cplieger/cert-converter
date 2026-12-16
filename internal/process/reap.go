@@ -696,16 +696,11 @@ func waitForReapDeferral(ctx context.Context, d time.Duration) error {
 // reapRecheckMsg is the line that announces the deferral.
 const reapRecheckMsg = "possible orphaned output artifacts; re-checking before deleting anything"
 
-// maxLoggedOrphanBytes caps the rendered orphan sample by bytes: a root-relative path
-// can itself be long, and a repeated WARN's worth of them can reach tens of kilobytes.
-// The scale is not lost to the cut: every record carrying the sample also carries a
-// `count` attribute holding the full total.
-const maxLoggedOrphanBytes = 4096
-
-// sampleOrphanPaths renders the orphan paths within maxLoggedOrphanBytes, marking a cut
-// sample with logtext.Marker so the log line stays bounded.
+// sampleOrphanPaths renders the orphan paths within logtext.MaxAttrBytes, marking a cut
+// sample with logtext.Marker. The scale is not lost to the cut: every record carrying
+// the sample also carries a `count` attribute holding the full total.
 func sampleOrphanPaths(paths []string) string {
-	return logtext.CapJoin(paths, maxLoggedOrphanBytes)
+	return logtext.CapJoin(paths, logtext.MaxAttrBytes)
 }
 
 // resolveReap reports whether one scan's lifecycle mode and vetoes let this app delete

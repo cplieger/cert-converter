@@ -164,3 +164,26 @@ func TestMarker_names_the_cut_in_both_paths(t *testing.T) {
 		}
 	}
 }
+
+// TestPath_caps_an_attribute_at_4096_bytes pins the bound docs/monitoring.md states
+// for every field carrying a path or an error: a name deeper than PATH_MAX, which the
+// /input walk can enumerate, is cut to 4096 bytes ending in Marker, while a value of
+// exactly 4096 bytes is left whole. The cap runs on the raw bytes first, so 4096 bytes
+// of U+202E, which sanitize to fewer, are still cut.
+func TestPath_caps_an_attribute_at_4096_bytes(t *testing.T) {
+	t.Parallel()
+	const limit = 4096
+	if s := strings.Repeat("a", limit); logtext.Path(s) != s {
+		t.Errorf("Path(%d bytes) was changed, want it whole: a value at the bound is not cut", limit)
+	}
+	for name, s := range map[string]string{
+		"deep path":     strings.Repeat("d/", 3000),
+		"hostile runes": strings.Repeat("\u202e", 2000),
+		"invalid UTF-8": strings.Repeat("\xff", limit+1),
+	} {
+		got := logtext.Path(s)
+		if len(got) > limit || !strings.HasSuffix(got, logtext.Marker) {
+			t.Errorf("Path(%s, %d bytes) is %d bytes, want at most %d ending in %q", name, len(s), len(got), limit, logtext.Marker)
+		}
+	}
+}

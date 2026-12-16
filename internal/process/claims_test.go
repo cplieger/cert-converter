@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/cplieger/cert-converter/internal/layout"
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
+	"github.com/cplieger/cert-converter/internal/testcerts"
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx/capture"
 )
@@ -281,22 +281,6 @@ func TestClaims_starts_empty_from_a_record_it_cannot_use(t *testing.T) {
 // co-writer chooses its stems and members, and a field quoted into the error
 // would put a record-sized value into one log line.
 // Serial: it swaps slog.Default().
-// TestDecodeClaims_refuses_a_name_no_walk_can_enumerate pins the PATH_MAX bound
-// on the record's names: the owner of an over-long stem would otherwise reach the
-// reaper's re-check and its "input" log attribute at any length the record allows.
-func TestDecodeClaims_refuses_a_name_no_walk_can_enumerate(t *testing.T) {
-	record := func(stem string) string {
-		return `{"version":1,"stems":{"` + stem + `":{"owner":"` + stem + `.crt","members":["` + stem + `.crt"]}}}`
-	}
-	fits := strings.Repeat("q", maxClaimPathBytes-len(".crt"))
-	if _, err := decodeClaims([]byte(record(fits))); err != nil {
-		t.Fatalf("a member of exactly %d bytes: decodeClaims error = %v, want nil", maxClaimPathBytes, err)
-	}
-	if _, err := decodeClaims([]byte(record(fits + "q"))); !errors.Is(err, errClaimsInvalid) {
-		t.Fatalf("a member of %d bytes: decodeClaims error = %v, want errClaimsInvalid", maxClaimPathBytes+1, err)
-	}
-}
-
 func TestClaims_unusable_record_warning_quotes_no_field(t *testing.T) {
 	long := strings.Repeat("q", 4096)
 	for _, tc := range []struct {
@@ -332,6 +316,60 @@ func TestClaims_unusable_record_warning_quotes_no_field(t *testing.T) {
 				t.Errorf("the unusable record's error = %q, want fixed words with no field of the record in it", got)
 			}
 		})
+	}
+}
+
+// TestScannerRun_flat_record_keeps_a_pair_deeper_than_PATH_MAX pins that the
+// record holds every name the walk can enumerate: os.Root opens one component at
+// a time, so a pair past PATH_MAX converts, and the next process must load its
+// claim instead of refusing the record. It also pins the log bound on that name:
+// no attribute of any record is over 4096 bytes.
+// Serial: it swaps slog.Default().
+func TestScannerRun_flat_record_keeps_a_pair_deeper_than_PATH_MAX(t *testing.T) {
+	in, out := t.TempDir(), t.TempDir()
+	deep := strings.Repeat(strings.Repeat("d", 200)+"/", 22) + "site"
+	writeRootedPair(t, in, deep)
+	opts := Options{Layout: outputpolicy.LayoutFlat, Lifecycle: outputpolicy.LifecycleSync}
+	logs := captureLogs(t)
+	if res := runScans(t, newVerdictScanner(in, out, opts), 1); res.Converted != 1 {
+		t.Fatalf("setup: the scan of a %d-byte deep pair = %+v, want it converted", len(deep), res)
+	}
+
+	runScans(t, newVerdictScanner(in, out, opts), 1)
+	if got := conditionCount(logs, slog.LevelWarn, "claims_unreadable", ""); got != 0 {
+		t.Errorf("the restart logged %d claims_unreadable WARNs, want 0: it refused the record of a pair its walk enumerated", got)
+	}
+	stem := layout.FlatStem(layout.SourceStem(deep + ".crt"))
+	if got := readClaims(t, out).Stems[stem].Owner; got != deep+".crt" {
+		t.Errorf("the record's owner of the deep stem is %d bytes, want the %d-byte source", len(got), len(deep+".crt"))
+	}
+	for _, r := range logs.Records() {
+		r.Attrs(func(a slog.Attr) bool {
+			if n := len(a.Value.String()); n > 4096 {
+				t.Errorf("%q carries a %d-byte %s attribute, want at most 4096", r.Message, n, a.Key)
+			}
+			return true
+		})
+	}
+}
+
+// writeRootedPair writes a self-signed pair at stem under dir through os.Root,
+// which opens one component at a time, so stem may be longer than PATH_MAX.
+func writeRootedPair(t *testing.T, dir, stem string) {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.MkdirAll(filepath.Dir(stem), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM := testcerts.GenerateSelfSignedCert(t, "site.example.com", "ecdsa")
+	for name, data := range map[string][]byte{stem + ".crt": certPEM, stem + ".key": keyPEM} {
+		if err := root.WriteFile(name, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

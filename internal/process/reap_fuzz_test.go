@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cplieger/cert-converter/internal/logtext"
+	"github.com/cplieger/go/textsafe"
 )
 
 // FuzzSampleOrphanPaths_singleLineBoundedSample explores the orphan sample over
@@ -42,10 +43,10 @@ func FuzzSampleOrphanPaths_singleLineBoundedSample(f *testing.F) {
 	f.Add("line\u2028sep\x00para\u2029sep.pfx")
 	f.Add("\xff.pfx")
 	f.Add("bad\x9f.pfx\x00ok.pfx")
-	f.Add(strings.Repeat("→", maxLoggedOrphanBytes) + "/leaf.pfx")
+	f.Add(strings.Repeat("→", logtext.MaxAttrBytes) + "/leaf.pfx")
 	// Every byte invalid: sanitizing GROWS this to three bytes per byte, so a cut that
 	// counted the raw bytes would emit three times the budget.
-	f.Add(strings.Repeat("\xff", maxLoggedOrphanBytes))
+	f.Add(strings.Repeat("\xff", logtext.MaxAttrBytes))
 	f.Add(strings.Repeat("a.pfx\x00", 25))
 
 	f.Fuzz(func(t *testing.T, joined string) {
@@ -64,11 +65,11 @@ func FuzzSampleOrphanPaths_singleLineBoundedSample(f *testing.F) {
 		if !utf8.ValidString(got) {
 			t.Fatalf("sampleOrphanPaths(%q) = %q: invalid UTF-8", paths, got)
 		}
-		if len(got) > maxLoggedOrphanBytes {
+		if len(got) > logtext.MaxAttrBytes {
 			t.Fatalf("sampleOrphanPaths(%d names, %d raw bytes) rendered %d bytes, want at most %d: the bound holds after invalid UTF-8 grows to U+FFFD",
-				len(paths), len(joined), len(got), maxLoggedOrphanBytes)
+				len(paths), len(joined), len(got), logtext.MaxAttrBytes)
 		}
-		full := logtext.Path(strings.Join(paths, ","))
+		full := textsafe.SanitizeSingleLine(strings.Join(paths, ","))
 		kept, marked := strings.CutSuffix(got, logtext.Marker)
 		if got != full && !marked {
 			t.Fatalf("sampleOrphanPaths(%q) = %q, want the whole sanitized join or a sample ending in %q: a cut went unmarked", paths, got, logtext.Marker)
@@ -76,7 +77,7 @@ func FuzzSampleOrphanPaths_singleLineBoundedSample(f *testing.F) {
 		if !strings.HasPrefix(full, kept) {
 			t.Fatalf("sampleOrphanPaths(%q) = %q, want a prefix of the sanitized join: a name was rewritten or dropped", paths, got)
 		}
-		if utf8.ValidString(joined) && len(joined) <= maxLoggedOrphanBytes && got != full {
+		if utf8.ValidString(joined) && len(joined) <= logtext.MaxAttrBytes && got != full {
 			t.Fatalf("sampleOrphanPaths(%q) = %q, want the whole sanitized join %q: valid names that fit are never cut", paths, got, full)
 		}
 	})
