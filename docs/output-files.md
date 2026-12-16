@@ -8,7 +8,7 @@ This page covers the format and layout of the files cert-converter writes to `/o
 
 - `pfx` writes a PKCS#12 bundle for each certificate.
 - `pem` writes a `<name>.crt` and `<name>.key` pair. A PEM source is copied verbatim, and a bundle source is decoded and written as PEM. The `.key` file is a plaintext private key on disk. [Security](hardening.md#passwords-and-private-keys) explains when to turn it on.
-- An unrecognized entry is ignored with a WARN, whose `positions` field counts entries from 1. A value with no usable entry falls back to the default.
+- An unrecognized entry is ignored with a WARN, whose `count` field gives how many and whose `positions` field lists them from 1. A value with no usable entry falls back to the default.
 - An invalid value also forces `OUTPUT_LIFECYCLE=warn`, so a typo can never enable deletion under a format set you did not choose.
 - Switching a format off leaves its old files in place under `warn` and `keep`. Under `sync` they are removed, because setting `OUTPUT_FORMATS` explicitly states that the remaining set is complete.
 

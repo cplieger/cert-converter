@@ -146,7 +146,7 @@ func hostPolicy(entries []string) *httpserver.HostPolicy {
 			positions[i] = idx + 1
 		}
 		slog.Warn("ALLOWED_HOSTS contains entries no Host can match; ignoring them",
-			"positions", logtext.Positions(positions),
+			"count", len(positions), "positions", logtext.Positions(positions),
 			"remediation", "give each entry as a bare host name or IP address, with no scheme, path or CIDR prefix, such as the compose service name your scraper uses")
 	}
 	return policy

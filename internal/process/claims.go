@@ -184,7 +184,7 @@ func (s *Scanner) loadClaims(ctx context.Context, out *store) {
 	case err != nil:
 		slog.Warn(claimsUnreadableMsg,
 			attrCondition, condClaimsUnreadable, "path", logtext.Path(claimsFile), "error", logtext.Path(err.Error()),
-			"remediation", "delete the file; cert-converter rebuilds it")
+			"remediation", "delete the file; cert-converter writes a new one at the next ownership change")
 	case !found:
 		if out.holdsArtifacts(ctx) {
 			slog.Warn(claimsRebuiltMsg, attrCondition, condClaimsRebuilt, "path", logtext.Path(claimsFile))

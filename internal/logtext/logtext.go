@@ -5,12 +5,6 @@
 // every filesystem-derived log attribute passes through (Path); the bounded
 // path-inventory renderer (CapJoin); and Positions, which names a rejected entry or
 // argument by where it sits instead of by its text.
-//
-// The rule its callers follow, stated once so a reader can check it: every log
-// attribute whose text the app did not write itself (a path, an error's text, a
-// certificate-derived detail) is emitted as Path(text), CapJoin(names, MaxAttrBytes)
-// or Positions(positions) at the log site, without consulting where the value came
-// from, so no such attribute exceeds MaxAttrBytes.
 package logtext
 
 import (

@@ -320,9 +320,9 @@ func TestClaims_unusable_record_warning_quotes_no_field(t *testing.T) {
 }
 
 // TestScannerRun_flat_record_keeps_every_name_the_walk_converts pins that the record
-// a scan writes is one the next process loads: a pair past PATH_MAX (os.Root opens one
-// component at a time, so the walk enumerates it) and the pairs named ".crt", whose
-// flat stems are "" and "dir/". The restart hides each pair's key behind an
+// a scan writes is one the next process loads, for three names it once refused: a pair
+// past PATH_MAX (os.Root opens one component at a time, so the walk enumerates it) and
+// the pairs named ".crt" at the root and in a folder, whose flat stems are "" and "dir/". The restart hides each pair's key behind an
 // unresolvable link and keeps the scan nonempty with another pair, so only the loaded
 // record keeps its artifact. No attribute of any record may exceed 4096 bytes.
 // Serial: it swaps slog.Default().
@@ -343,13 +343,16 @@ func TestScannerRun_flat_record_keeps_every_name_the_walk_converts(t *testing.T)
 
 			hideKeyOutside(t, in, stem+".key", filepath.Join(outside, "site.key"))
 			writeSelfSignedPair(t, in, "other")
-			if res := runScans(t, newVerdictScanner(in, out, opts), 1); res.Removed != 0 {
-				t.Errorf("the restarted scan that could not reach the key = %+v, want nothing removed", res)
+			if res := runScans(t, newVerdictScanner(in, out, opts), 1); res.Removed != 0 || res.Converted != 1 {
+				t.Errorf("the restarted scan that could not reach the key = %+v, want the other pair converted and nothing removed", res)
 			}
 			if got := conditionCount(logs, slog.LevelWarn, "claims_unreadable", ""); got != 0 {
 				t.Errorf("the restart logged %d claims_unreadable WARNs, want 0: it refused the record of a pair its walk converted", got)
 			}
 			flat := layout.FlatStem(layout.SourceStem(stem + ".crt"))
+			if _, err := os.Lstat(filepath.Join(out, layout.PFXOutFor(flat))); err != nil {
+				t.Errorf("the hidden pair's artifact did not survive the restart: %v", err)
+			}
 			if got := readClaims(t, out).Stems[flat].Owner; got != stem+".crt" {
 				t.Errorf("the record's owner of stem %q is %d bytes, want the %d-byte source", flat, len(got), len(stem+".crt"))
 			}

@@ -1,6 +1,7 @@
 package logtext_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -180,14 +181,15 @@ func TestPath_caps_an_attribute_at_4096_bytes(t *testing.T) {
 	if got, want := logtext.Path(deep), deep[:limit-len(marker)]+marker; got != want {
 		t.Errorf("Path(6000-byte path) = %d bytes ending %q, want its first %d bytes and %q", len(got), got[max(0, len(got)-20):], limit-len(marker), marker)
 	}
-	for name, tc := range map[string]struct{ in, unit string }{
-		"hostile runes": {strings.Repeat("\u202e", 2000), " "},
-		"invalid UTF-8": {strings.Repeat("\xff", limit+1), "\ufffd"},
+	// The cut of text the sanitizer resizes is textsafe's to define: Path must be
+	// exactly its single-line cap at 4096 bytes with this app's marker.
+	for name, in := range map[string]string{
+		"hostile runes": strings.Repeat("\u202e", 2000),
+		"invalid UTF-8": strings.Repeat("\xff", limit+1),
 	} {
-		got := logtext.Path(tc.in)
-		head, cut := strings.CutSuffix(got, marker)
-		if !cut || len(got) > limit || head == "" || strings.Trim(head, tc.unit) != "" {
-			t.Errorf("Path(%s, %d bytes) = %d bytes, want a non-empty run of %q ending in %q within %d bytes", name, len(tc.in), len(got), tc.unit, marker, limit)
+		want, cut := textsafe.SanitizeSingleLineCapped(in, limit, marker)
+		if got := logtext.Path(in); !cut || got != want {
+			t.Errorf("Path(%s, %d bytes) = %d bytes, want textsafe's %d-byte cap at %d with %q", name, len(in), len(got), len(want), limit, marker)
 		}
 	}
 }
@@ -201,10 +203,13 @@ func TestPositions_caps_the_list_at_4096_bytes(t *testing.T) {
 	for i := range positions {
 		positions[i] = i + 1
 	}
-	got := logtext.Positions(positions)
-	head, cut := strings.CutSuffix(got, "...(truncated)")
-	if !cut || len(got) > 4096 || !strings.HasPrefix(head, "1, 2, 3, ") {
-		t.Errorf("Positions(1..2000) = %d bytes starting %q, want a cut list of at most 4096 bytes starting \"1, 2, 3, \"", len(got), got[:min(len(got), 20)])
+	full := make([]string, len(positions))
+	for i, p := range positions {
+		full[i] = strconv.Itoa(p)
+	}
+	const marker = "...(truncated)"
+	if got, want := logtext.Positions(positions), strings.Join(full, ", ")[:4096-len(marker)]+marker; got != want {
+		t.Errorf("Positions(1..2000) = %d bytes ending %q, want the first %d bytes of the list and %q", len(got), got[max(0, len(got)-20):], 4096-len(marker), marker)
 	}
 	if got := logtext.Positions([]int{2, 5}); got != "2, 5" {
 		t.Errorf("Positions(2, 5) = %q, want \"2, 5\"", got)
