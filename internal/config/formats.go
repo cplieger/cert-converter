@@ -46,9 +46,9 @@ func resolveLayout(lifecycle outputpolicy.Lifecycle) (outputpolicy.Layout, bool,
 	return layoutMode, outputpolicy.LayoutExplicit(raw), lifecycle
 }
 
-// errEmptyInputPassword reports an explicitly configured blank input-bundle
-// password without the opt-in that acknowledges empty-password PFX decoding.
-// Each return site appends the remedy for the channel that supplied the value.
+// errEmptyInputPassword reports a configured input-bundle password with no
+// visible character; no setting lets one through. Each return site appends the
+// remedy for the channel that supplied the value.
 var errEmptyInputPassword = errors.New("the configured input PFX password is empty or blank")
 
 // The remedies for errEmptyInputPassword: a configured file wins over
@@ -121,40 +121,41 @@ type resolvedInputPassword struct {
 // the bundle MAC before parsing certificates and keys, so that secret is the
 // trust boundary around parser work the dependency cannot preflight itself.
 func resolveInputPassword() (resolvedInputPassword, error) {
-	secret, source, envSet, secretErr := envx.SecretWithSource("INPUT_PFX_PASSWORD")
+	secret, source, secretErr := envx.SecretWithSource("INPUT_PFX_PASSWORD")
 	password := secret.Reveal()
-	configured := envSet || source == envx.SecretSourceFile
-	var blankSecretFile error
+	configured := source != envx.SecretSourceNone
+	var blankSecret error
 	if secretErr != nil {
 		var missing *envx.MissingError
 		switch {
 		case errors.As(secretErr, &missing):
 			password = ""
-		case errors.Is(secretErr, envx.ErrBlankSecretFile):
-			password, blankSecretFile = "", secretErr
+		case errors.Is(secretErr, envx.ErrBlankSecret):
+			password, blankSecret = "", secretErr
 		default:
 			return resolvedInputPassword{}, secretErr
 		}
 	}
 	status := classifyPassword(password)
-	if encErr := checkPasswordEncodable(password); encErr != nil {
-		return resolvedInputPassword{}, fmt.Errorf("%w. The value was supplied via %s", encErr, inputPasswordChannel(source))
-	}
+	// The blank refusal comes before the encodability check, as in
+	// resolvePassword: a value of supplementary invisible code points is blank,
+	// and its remedy is a real password, not a re-encoding.
 	if status != passwordConfigured {
 		if !configured {
 			return resolvedInputPassword{}, nil
 		}
-		switch {
-		case blankSecretFile != nil:
-			return resolvedInputPassword{}, fmt.Errorf("%w: %w. %s", errEmptyInputPassword, blankSecretFile, emptyInputFileRemedy)
-		case source == envx.SecretSourceFile:
-			return resolvedInputPassword{}, fmt.Errorf("%w. %s", errEmptyInputPassword, emptyInputFileRemedy)
+		remedy := emptyInputEnvRemedy
+		if source == envx.SecretSourceFile {
+			remedy = emptyInputFileRemedy
 		}
-		return resolvedInputPassword{}, fmt.Errorf("%w. %s", errEmptyInputPassword, emptyInputEnvRemedy)
+		if blankSecret != nil {
+			return resolvedInputPassword{}, fmt.Errorf("%w: %w. %s", errEmptyInputPassword, blankSecret, remedy)
+		}
+		return resolvedInputPassword{}, fmt.Errorf("%w. %s", errEmptyInputPassword, remedy)
 	}
-	// Below every refusal, so a file that stops startup never draws advice to
-	// remove the working INPUT_PFX_PASSWORD.
-	warnBothInputPasswordChannels(source)
+	if encErr := checkPasswordEncodable(password); encErr != nil {
+		return resolvedInputPassword{}, fmt.Errorf("%w. The value was supplied via %s", encErr, inputPasswordChannel(source))
+	}
 	if source == envx.SecretSourceFile {
 		slog.Info("input bundle password configured", "source", inputPasswordChannel(source))
 	}
@@ -163,18 +164,6 @@ func resolveInputPassword() (resolvedInputPassword, error) {
 		Ready:    true,
 		FilePath: secretFilePath("INPUT_PFX_PASSWORD", source),
 	}, nil
-}
-
-// warnBothInputPasswordChannels warns when a usable file won over a non-empty
-// INPUT_PFX_PASSWORD. The input pair has no blank opt-out, so a file that
-// reaches this point always holds a usable password.
-func warnBothInputPasswordChannels(source envx.SecretSource) {
-	if source != envx.SecretSourceFile || os.Getenv("INPUT_PFX_PASSWORD") == "" {
-		return
-	}
-	slog.Warn("both INPUT_PFX_PASSWORD and INPUT_PFX_PASSWORD_FILE are set; the file wins and INPUT_PFX_PASSWORD is ignored",
-		"source", inputPasswordChannel(source),
-		"remediation", "remove INPUT_PFX_PASSWORD from the environment so there is one place to change the secret")
 }
 
 // inputPasswordChannel names the variable an operator must edit to change the

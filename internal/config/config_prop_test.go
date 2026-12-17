@@ -4,7 +4,6 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -122,16 +121,17 @@ func TestParseFallbackInterval_clamps_every_value_above_the_ceiling(t *testing.T
 // TestClassifyPassword_blankness_matches_the_visible_content pins the single
 // password classification over arbitrary values built from the runes that decide
 // it: a password is passwordConfigured exactly when it carries at least one rune an
-// operator can see, and every other value is one of the three blank classes.
+// operator can see, and every other value is one of the two blank classes, empty
+// or invisible-only.
 //
 // This is the property the guard, the WARN and the startup status all read, so a
 // widened or narrowed predicate would have to break it here rather than in one
 // consumer at a time. The rune pools are drawn explicitly because arbitrary text
-// almost never produces a value made ONLY of invisible runes, which is the class
-// that used to be reported as configured.
+// almost never produces a value made ONLY of invisible runes. U+0600 is a format
+// character that renders, so it sits in the visible pool.
 func TestClassifyPassword_blankness_matches_the_visible_content(t *testing.T) {
-	invisible := []rune{' ', '\t', '\n', '\r', '\u00a0', '\u3000', '\u2028', '\ufeff', '\u200b', '\u00ad', '\u2060'}
-	visible := []rune{'a', 'Z', '9', '!', 'é', '日', '\x00', '\ufffd'}
+	invisible := []rune{' ', '\t', '\n', '\r', '\u00a0', '\u3000', '\u2028', '\ufeff', '\u200b', '\u00ad', '\u2060', '\u3164', '\U000E01F0'}
+	visible := []rune{'a', 'Z', '9', '!', 'é', '日', '\x00', '\ufffd', '\u0600'}
 	rapid.Check(t, func(t *rapid.T) {
 		runes := rapid.SliceOf(rapid.OneOf(
 			rapid.SampledFrom(invisible),
@@ -158,13 +158,9 @@ func TestClassifyPassword_blankness_matches_the_visible_content(t *testing.T) {
 			if password != "" {
 				t.Errorf("classifyPassword(%q) = %q, want that class only for an empty value", password, status)
 			}
-		case passwordWhitespaceOnly:
-			if strings.TrimSpace(password) != "" {
-				t.Errorf("classifyPassword(%q) = %q, but the value survives TrimSpace", password, status)
-			}
 		case passwordInvisibleOnly:
-			if strings.TrimSpace(password) == "" {
-				t.Errorf("classifyPassword(%q) = %q, but the value is whitespace-only, which has its own class and WARN", password, status)
+			if password == "" {
+				t.Errorf("classifyPassword(%q) = %q, but the value is empty, which has its own class and WARN", password, status)
 			}
 		case passwordConfigured:
 		default:

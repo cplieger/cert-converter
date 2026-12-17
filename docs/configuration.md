@@ -10,15 +10,15 @@ Every setting is an environment variable. The container reads them once when it 
 
 | Variable | Description | Default |
 | --- | --- | --- |
-| `PFX_PASSWORD` | The one password every PFX file carries, needed unless `PFX_PASSWORD_FILE` is set. A blank value stops the container at start. | required |
+| `PFX_PASSWORD` | The one password every PFX file carries, needed unless `PFX_PASSWORD_FILE` is set. A blank value stops the container at start, unless `PFX_ALLOW_EMPTY_PASSWORD=true`. | required |
 | `PFX_PASSWORD_FILE` | Path to a Docker secret holding that password. It wins over `PFX_PASSWORD`. | _(unset)_ |
-| `PFX_ALLOW_EMPTY_PASSWORD` | Set to `true` to allow a blank password, which leaves the private key in each PFX file unprotected. | `false` |
+| `PFX_ALLOW_EMPTY_PASSWORD` | Set to `true` to let a missing or blank output password through as the empty password, which leaves the private key in each PFX file unprotected. A real password still wins. It never applies to the input password. | `false` |
 
-The container refuses to start when `PFX_PASSWORD` is empty or blank, unless `PFX_ALLOW_EMPTY_PASSWORD=true` is set. Blank means whitespace only, or invisible characters only, such as a byte-order mark. It also refuses a value that PKCS#12 cannot encode, because such a value produces bundles no consumer can open with the configured secret. Three kinds of value are refused this way. They are a character outside the Basic Multilingual Plane, a byte sequence that is not valid UTF-8, and an embedded NUL.
+The container refuses to start when `PFX_PASSWORD` is empty or blank, unless `PFX_ALLOW_EMPTY_PASSWORD=true` is set. Blank means the value holds no visible character: only whitespace, or invisible characters such as a byte-order mark or a Hangul filler. With the opt-out, a blank value from either variable counts as the empty password, and a WARN at start names the variable to fix. It also refuses a non-blank value that PKCS#12 cannot encode, because such a value produces bundles no consumer can open with the configured secret. Three kinds of value are refused this way. They are a character outside the Basic Multilingual Plane, a byte sequence that is not valid UTF-8, and an embedded NUL.
 
 The error `the resolved PFX password is empty or blank` ends with the fix for the variable that supplied the password. When `PFX_PASSWORD_FILE` is unset, `PFX_PASSWORD` is missing from `.env` or holds only spaces or invisible characters, so set it to a real password. When it is set, the file it names is blank, so write the password into that file, or unset `PFX_PASSWORD_FILE` and set a real `PFX_PASSWORD`.
 
-`PFX_PASSWORD_FILE` reads a Docker secret, a Podman secret or any other mounted file, as [Secrets in files](https://github.com/cplieger/docs/blob/main/docs/hardening.md#secrets-in-files) shows. When the file was read and `PFX_PASSWORD` also holds a non-blank value, a WARN says `PFX_PASSWORD` is ignored. A file that stops the container at start draws no such WARN. With `PFX_ALLOW_EMPTY_PASSWORD=true` and a blank file, the WARN says to write a usable password to the file. Its other fix is to set a `PFX_PASSWORD` that PKCS#12 can encode and unset `PFX_PASSWORD_FILE`. A configured file never falls back to `PFX_PASSWORD`.
+`PFX_PASSWORD_FILE` reads a Docker secret, a Podman secret or any other mounted file, as [Secrets in files](https://github.com/cplieger/docs/blob/main/docs/hardening.md#secrets-in-files) shows. When `PFX_PASSWORD_FILE` and `PFX_PASSWORD` both hold a value, the WARN `envx.secret.key_ignored` says `PFX_PASSWORD` is ignored, naming both variables and never a value, before the file is read, so it can precede a refusal of the file. With `PFX_ALLOW_EMPTY_PASSWORD=true`, a blank file draws its own WARN, which says to write the password into the file. A configured file never falls back to `PFX_PASSWORD`.
 
 - A `PFX_PASSWORD_FILE` set to an empty or whitespace-only path stops the container at start, so remove the variable rather than blanking it. `INPUT_PFX_PASSWORD_FILE` is refused the same way.
 - The file is read once, bounded at 1 MB, and used verbatim apart from at most one trailing line ending. Whitespace inside or around the password stays part of it.
@@ -27,7 +27,7 @@ The error `the resolved PFX password is empty or blank` ends with the fix for th
 - An unusable file stops the container at start, and `PFX_ALLOW_EMPTY_PASSWORD=true` does not change that. Unreadable, oversized and rejected-path files are all unusable.
 - A blank file is refused exactly like a blank `PFX_PASSWORD`, so the opt-out means one thing however the secret arrives.
 
-With `PFX_ALLOW_EMPTY_PASSWORD=true`, the generated PFX files protect the private key with an empty password, which is effectively no protection. It is not recommended.
+When `PFX_ALLOW_EMPTY_PASSWORD=true` lets a missing or blank password through, the generated PFX files protect the private key with an empty password, which is effectively no protection. It is not recommended.
 
 ## Encoding profiles
 
@@ -55,7 +55,7 @@ Both legacy profiles log a WARN at start, because their single-iteration SHA-1 M
 | `INPUT_PFX_PASSWORD` | Password for PFX or P12 files under `/input`. Bundle input stays off while it is unset. | _(unset)_ |
 | `INPUT_PFX_PASSWORD_FILE` | Path to a file holding that password | _(unset)_ |
 
-While no input password is set, bundle input is off. `.pfx` and `.p12` files are ignored, and PEM pairs convert as always. A configured value must not be blank, because the bundle's authenticity is checked against it before any parsing work. It must also meet the same encoding rules as `PFX_PASSWORD`. A bundle that fails to decode counts as a conversion failure.
+While no input password is set, bundle input is off. `.pfx` and `.p12` files are ignored, and PEM pairs convert as always. An empty `INPUT_PFX_PASSWORD=` counts as unset. A configured value must not be blank, because the bundle's authenticity is checked against it before any parsing work, and `PFX_ALLOW_EMPTY_PASSWORD` does not change that. It must also meet the same encoding rules as `PFX_PASSWORD`. A bundle that fails to decode counts as a conversion failure.
 
 `INPUT_PFX_PASSWORD_FILE` follows the same rules as `PFX_PASSWORD_FILE`. It wins over `INPUT_PFX_PASSWORD`, is read once, is bounded at 1 MB and is used verbatim apart from at most one trailing line ending. An unusable file stops the container at start, and a blank file is refused like a blank `INPUT_PFX_PASSWORD`.
 
