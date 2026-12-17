@@ -43,8 +43,8 @@ const (
 	// passwordEmpty means the password is empty.
 	passwordEmpty passwordStatus = "empty"
 	// passwordInvisibleOnly means the password consists only of whitespace and
-	// default-ignorable code points (isInvisibleRune), such as a Hangul filler,
-	// which render as nothing; envx's own blank check lets some of them through.
+	// default-ignorable code points (isInvisibleRune), such as a Hangul filler;
+	// envx's own blank check lets some of them through.
 	passwordInvisibleOnly passwordStatus = "invisible-only"
 	// passwordConfigured means a real password was supplied.
 	passwordConfigured passwordStatus = "configured"
@@ -142,7 +142,7 @@ func classifyPassword(password string) passwordStatus {
 }
 
 // isInvisibleOnly reports whether every rune of a non-empty password is
-// whitespace or renders as nothing (isInvisibleRune).
+// whitespace or a default-ignorable code point (isInvisibleRune).
 func isInvisibleOnly(password string) bool {
 	return !strings.ContainsFunc(password, func(r rune) bool {
 		return !unicode.IsSpace(r) && !isInvisibleRune(r)
@@ -236,11 +236,12 @@ func logPasswordDelivery(source envx.SecretSource, password string, blank bool) 
 	}
 }
 
-// isInvisibleRune reports whether r is a Default_Ignorable_Code_Point, Unicode's
-// derived property for a code point that renders as nothing, built as
+// isInvisibleRune reports whether r is a Default_Ignorable_Code_Point, built as
 // DerivedCoreProperties.txt (Unicode 17.0.0) builds it: Other_Default_Ignorable_Code_Point,
-// Cf and Variation_Selector, less White_Space, Prepended_Concatenation_Mark and the
-// format controls U+FFF9..U+FFFB and U+13430..U+13440, which render visibly.
+// Cf and Variation_Selector, less White_Space, Prepended_Concatenation_Mark, the
+// interlinear annotation controls U+FFF9..U+FFFB and the Egyptian hieroglyph
+// format controls U+13430..U+13440. Whether PKCS#12 can encode a password is a
+// separate check (checkPasswordEncodable).
 func isInvisibleRune(r rune) bool {
 	switch {
 	case unicode.Is(unicode.White_Space, r), unicode.Is(unicode.Prepended_Concatenation_Mark, r),

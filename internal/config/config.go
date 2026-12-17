@@ -107,7 +107,7 @@ type Config struct {
 	// artifacts is gated on it.
 	LayoutExplicit bool
 	// InputPasswordReady is false when no input password is configured; PEM
-	// sources still work, while bundle sources fail loud.
+	// sources still work, while .pfx and .p12 entries are skipped.
 	InputPasswordReady bool
 }
 
