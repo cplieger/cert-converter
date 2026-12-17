@@ -43,7 +43,7 @@ services:
 
     environment:
       # Put PFX_PASSWORD=<a password> in .env. The container does not start without one.
-      # docker inspect shows this value. To use a secret file instead, see README "Security", then delete this line.
+      # docker inspect shows this value. To use a secret file instead, see README "Security", then remove the PFX_PASSWORD entry below.
       PFX_PASSWORD: "${PFX_PASSWORD:-}"
       # When a certificate is gone, warn logs its converted files, sync deletes them, and keep leaves them without a log line.
       # Use sync only once /input holds every certificate you want converted.
@@ -104,7 +104,7 @@ Converted files are always mode `0600`, readable by the container's user only, s
 
 cert-converter opens no network port unless you set `METRICS_LISTEN_ADDR`. That port has no login, so keep it on your network. It runs as a non-root user on an image with no shell. Keep the `/input` mount read-only.
 
-`PFX_PASSWORD` is the only protection on the private key inside each PFX file. A value in `.env` or `environment:` is visible to anyone who can run `docker inspect`. To keep it out, mount a [Docker secret](https://github.com/cplieger/docs/blob/main/docs/hardening.md#secrets-in-files) and set `PFX_PASSWORD_FILE` to its path inside the container. Then delete the `PFX_PASSWORD` line from `environment:` and the value from `.env`: an empty `PFX_PASSWORD` beside the file is ignored, and the container logs a warning naming it at every start.
+`PFX_PASSWORD` is the only protection on the private key inside each PFX file. A value in `.env` or `environment:` is visible to anyone who can run `docker inspect`. To keep it out, mount a [Docker secret](https://github.com/cplieger/docs/blob/main/docs/hardening.md#secrets-in-files) and set `PFX_PASSWORD_FILE` to its path inside the container. Then remove the `PFX_PASSWORD` entry from `environment:` and the value from `.env`: an empty `PFX_PASSWORD` beside the file is ignored, and the container logs a warning naming it at every start.
 
 With `OUTPUT_FORMATS` set to `pem`, each private key is written as a plain `.key` file, so turn it on only where the output folder is access-controlled. The `legacyrc2` profile uses 40-bit RC2, which can be broken by trying every key, so keep it for a device that accepts nothing else.
 

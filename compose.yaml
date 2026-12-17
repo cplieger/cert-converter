@@ -10,7 +10,7 @@ services:
 
     environment:
       # Put PFX_PASSWORD=<a password> in .env. The container does not start without one.
-      # docker inspect shows this value. To use a secret file instead, see README "Security", then delete this line.
+      # docker inspect shows this value. To use a secret file instead, see README "Security", then remove the PFX_PASSWORD entry below.
       PFX_PASSWORD: "${PFX_PASSWORD:-}"
       # When a certificate is gone, warn logs its converted files, sync deletes them, and keep leaves them without a log line.
       # Use sync only once /input holds every certificate you want converted.
