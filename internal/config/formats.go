@@ -46,9 +46,9 @@ func resolveLayout(lifecycle outputpolicy.Lifecycle) (outputpolicy.Layout, bool,
 	return layoutMode, outputpolicy.LayoutExplicit(raw), lifecycle
 }
 
-// errEmptyInputPassword reports an explicitly configured blank input-bundle
-// password without the opt-in that acknowledges empty-password PFX decoding.
-// Each return site appends the remedy for the channel that supplied the value.
+// errEmptyInputPassword reports a configured input-bundle password with no
+// visible character; no setting lets one through. Each return site appends the
+// remedy for the channel that supplied the value.
 var errEmptyInputPassword = errors.New("the configured input PFX password is empty or blank")
 
 // The remedies for errEmptyInputPassword: a configured file wins over

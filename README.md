@@ -77,9 +77,9 @@ Settings are environment variables, read when the container starts, so recreate 
 
 | Variable | Description | Default |
 | --- | --- | --- |
-| `PFX_PASSWORD` | The one password every PFX file carries, needed unless `PFX_PASSWORD_FILE` is set. A blank value stops the container at start. | required |
+| `PFX_PASSWORD` | The one password every PFX file carries, needed unless `PFX_PASSWORD_FILE` is set. A blank value stops the container at start, unless `PFX_ALLOW_EMPTY_PASSWORD=true`. | required |
 | `PFX_PASSWORD_FILE` | Path to a Docker secret holding that password. It wins over `PFX_PASSWORD`. | _(unset)_ |
-| `PFX_ALLOW_EMPTY_PASSWORD` | Set to `true` to allow a blank password, which leaves the private key in each PFX file unprotected. | `false` |
+| `PFX_ALLOW_EMPTY_PASSWORD` | Set to `true` to let a missing or blank output password through as the empty password, which leaves the private key in each PFX file unprotected. A real password still wins. It never applies to the input password. | `false` |
 | `PFX_ENCODER` | PFX encryption: `modern2023` for current software, `modern2026` for apps built on OpenSSL 3.4.0 or later, `legacy` for older devices, `legacyrc2` as a last resort. | `modern2023` |
 | `OUTPUT_FORMATS` | `pfx`, `pem` or `pfx,pem`. `pem` writes a `<name>.crt` and an unencrypted `<name>.key`. | `pfx` |
 | `OUTPUT_LAYOUT` | `flat` names each output after its certificate's own folder, so `<issuer>/<site>/<site>.crt` becomes `<site>/<site>.pfx`. `mirror` copies the whole folder path from `/input`. | `flat` |

@@ -365,14 +365,14 @@ func messageIndex(t *testing.T, logs *capture.Recorder, sub string) int {
 	return -1
 }
 
-// TestLoad_emits_the_password_strength_warning_last pins the emission order Load
-// chooses deliberately: the weak-password WARN is emitted after the delivery,
-// lifecycle, encoder and fallback diagnostics, so the records explaining the rest
-// of the configuration are not buried beneath it. Nothing else pins the order, so
-// moving the call back beside the classification that feeds it would silently
-// reshuffle every startup log with the suite still green. Serial: it swaps
-// slog.Default().
-func TestLoad_emits_the_password_strength_warning_last(t *testing.T) {
+// TestLoad_emits_the_empty_password_warning_last pins the emission order Load
+// chooses deliberately: the WARN for an unset password under the opt-out is
+// emitted after the lifecycle, encoder and fallback diagnostics, so the records
+// explaining the rest of the configuration are not buried beneath it. Nothing
+// else pins the order, so moving the call back beside the classification that
+// feeds it would silently reshuffle every startup log with the suite still green.
+// Serial: it swaps slog.Default().
+func TestLoad_emits_the_empty_password_warning_last(t *testing.T) {
 	t.Setenv("PFX_PASSWORD", "")
 	t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "true")
 	t.Setenv("OUTPUT_LIFECYCLE", "delete")
@@ -1383,16 +1383,24 @@ func TestLoad_blank_secret_file_error_names_the_file_variable(t *testing.T) {
 }
 
 // TestLoad_empty_password_remedy_names_the_channel_that_supplied_it pins that
-// a blank file is never answered with "set PFX_PASSWORD": the file wins, so
-// that advice changes nothing.
+// each refused output value is answered with the fix for its own channel, from
+// both checks: an unset password, whitespace envx refuses on either channel, and
+// a Hangul filler only the app finds blank. A blank file is never answered with
+// "Set PFX_PASSWORD": the file wins, so that advice changes nothing.
 func TestLoad_empty_password_remedy_names_the_channel_that_supplied_it(t *testing.T) {
-	for _, tc := range []struct{ name, file, content, remedy string }{
-		{"blank env", absent, "", emptyOutputEnvRemedy},
-		{"blank file", "pfx", "  \n", emptyOutputFileRemedy},
-		{"invisible-only file", "pfx", "\ufeff", emptyOutputFileRemedy},
+	envActions := []string{"Set PFX_PASSWORD", "PFX_ALLOW_EMPTY_PASSWORD=true"}
+	fileActions := []string{"into the file PFX_PASSWORD_FILE names", "unset PFX_PASSWORD_FILE", "PFX_ALLOW_EMPTY_PASSWORD=true"}
+	for _, tc := range []struct {
+		name, env, file, content, remedy string
+		actions                          []string
+	}{
+		{"unset", "", absent, "", emptyOutputEnvRemedy, envActions},
+		{"whitespace env", " \t", absent, "", emptyOutputEnvRemedy, envActions},
+		{"whitespace file", "", "pfx", "  \n", emptyOutputFileRemedy, fileActions},
+		{"Hangul filler file", "", "pfx", "\u3164", emptyOutputFileRemedy, fileActions},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("PFX_PASSWORD", "")
+			t.Setenv("PFX_PASSWORD", tc.env)
 			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
 			if tc.file != absent {
 				path := filepath.Join(t.TempDir(), tc.file)
@@ -1410,6 +1418,11 @@ func TestLoad_empty_password_remedy_names_the_channel_that_supplied_it(t *testin
 			}
 			if !strings.HasSuffix(err.Error(), ". "+tc.remedy) {
 				t.Errorf("Load(%s) error = %q, want it to end with %q", tc.name, err, tc.remedy)
+			}
+			for _, action := range tc.actions {
+				if !strings.Contains(err.Error(), action) {
+					t.Errorf("Load(%s) error = %q, want the remedy to say %q", tc.name, err, action)
+				}
 			}
 		})
 	}
@@ -1560,7 +1573,8 @@ func TestLoad_uses_the_env_password_verbatim(t *testing.T) {
 // owns the warning (envx.secret.key_ignored, naming both variables and no value);
 // this pins that the operator still gets it. Serial: it swaps slog.Default().
 func TestLoad_warns_when_both_password_channels_are_set(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "pfx")
+	const basename = "sentinel-output-basename"
+	path := filepath.Join(t.TempDir(), basename)
 	if err := os.WriteFile(path, []byte("from-file"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1586,19 +1600,26 @@ func TestLoad_warns_when_both_password_channels_are_set(t *testing.T) {
 				t.Fatalf("Load = %v, want nil", err)
 			}
 
-			if got := logs.HasAttr(keyIgnoredWarn, "key", "PFX_PASSWORD"); got != tc.wantWarn {
-				t.Errorf("Load(env=%q file=%q) warned that PFX_PASSWORD is ignored = %v, want %v; log = %v", tc.env, tc.file, got, tc.wantWarn, logs.Messages())
+			want := 0
+			if tc.wantWarn {
+				want = 1
+			}
+			if got, all := keyIgnoredWarns(logs, "PFX_PASSWORD"), logs.Count(keyIgnoredWarn); got != want || all != want {
+				t.Errorf("Load(env=%q file=%q) logged %d %s WARNs naming PFX_PASSWORD and PFX_PASSWORD_FILE (%d records in all), want exactly %d; log = %v",
+					tc.env, tc.file, got, keyIgnoredWarn, all, want, logs.Messages())
 			}
 			for _, r := range logs.Records() {
-				if strings.Contains(r.Message, "from-env") || strings.Contains(r.Message, "from-file") {
-					t.Errorf("the log leaked a password value in message %q", r.Message)
-				}
-				r.Attrs(func(a slog.Attr) bool {
-					if strings.Contains(a.Value.String(), "from-env") || strings.Contains(a.Value.String(), "from-file") {
-						t.Errorf("the log leaked a password value in attr %s=%v on %q", a.Key, a.Value, r.Message)
+				for _, needle := range []string{"from-env", "from-file", basename} {
+					if strings.Contains(r.Message, needle) {
+						t.Errorf("the log leaked %q in message %q", needle, r.Message)
 					}
-					return true
-				})
+					r.Attrs(func(a slog.Attr) bool {
+						if strings.Contains(a.Value.String(), needle) {
+							t.Errorf("the log leaked %q in attr %s=%v on %q", needle, a.Key, a.Value, r.Message)
+						}
+						return true
+					})
+				}
 			}
 		})
 	}
@@ -1606,6 +1627,31 @@ func TestLoad_warns_when_both_password_channels_are_set(t *testing.T) {
 
 // keyIgnoredWarn is envx's event for a set KEY that a set KEY_FILE overrides.
 const keyIgnoredWarn = "envx.secret.key_ignored"
+
+// keyIgnoredWarns counts the keyIgnoredWarn records at WARN that name key and
+// its _FILE variable on the same record.
+func keyIgnoredWarns(logs *capture.Recorder, key string) int {
+	n := 0
+	for _, r := range logs.Records() {
+		if r.Level != slog.LevelWarn || r.Message != keyIgnoredWarn {
+			continue
+		}
+		var gotKey, gotFileKey string
+		r.Attrs(func(a slog.Attr) bool {
+			switch a.Key {
+			case "key":
+				gotKey = a.Value.String()
+			case "file_key":
+				gotFileKey = a.Value.String()
+			}
+			return true
+		})
+		if gotKey == key && gotFileKey == key+"_FILE" {
+			n++
+		}
+	}
+	return n
+}
 
 // TestLoad_warns_when_a_blank_file_overrides_a_configured_env_password pins the two
 // WARNs an operator gets when a blank file the opt-out lets through discards a
@@ -1909,6 +1955,59 @@ func TestLoad_refuses_an_invisible_only_password_on_both_channels(t *testing.T) 
 						ch.channel, tc.password, logs.Messages())
 				}
 			})
+		}
+	}
+}
+
+// TestLoad_keeps_a_password_with_a_visible_format_character pins the visible edge
+// of the blank class: U+0600 is a format character that renders, so a value
+// holding it beside a Hangul filler is a real password on both channels, with or
+// without the opt-out. Serial: it mutates env.
+func TestLoad_keeps_a_password_with_a_visible_format_character(t *testing.T) {
+	const password = "\u0600\u3164"
+	for _, channel := range []string{"PFX_PASSWORD", "PFX_PASSWORD_FILE"} {
+		for _, optout := range []string{"", "true"} {
+			t.Run(channel+" opt-out "+strconv.Quote(optout), func(t *testing.T) {
+				setPasswordChannel(t, channel, password)
+				t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", optout)
+
+				cfg, err := Load()
+				if err != nil {
+					t.Fatalf("Load(%s=%q) = %v, want nil", channel, password, err)
+				}
+				if cfg.Password.Reveal() != password || cfg.PasswordStatus != passwordConfigured {
+					t.Errorf("Load(%s=%q) password %q, status %q; want the value kept as configured",
+						channel, password, cfg.Password.Reveal(), cfg.PasswordStatus)
+				}
+			})
+		}
+	}
+}
+
+// TestIsInvisibleRune_follows_Default_Ignorable_Code_Point pins each set the
+// derivation adds and subtracts, read from Unicode 17.0.0's
+// DerivedCoreProperties.txt.
+func TestIsInvisibleRune_follows_Default_Ignorable_Code_Point(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		r    rune
+		want bool
+	}{
+		{"Cf soft hyphen", '\u00ad', true},
+		{"Cf byte-order mark", '\ufeff', true},
+		{"Cf Mongolian vowel separator", '\u180e', true},
+		{"variation selector", '\ufe0f', true},
+		{"Hangul filler", '\u3164', true},
+		{"reserved default-ignorable", '\U000E01F0', true},
+		{"prepended concatenation mark", '\u0600', false},
+		{"supplementary prepended concatenation mark", '\U000110BD', false},
+		{"interlinear annotation anchor", '\ufff9', false},
+		{"Egyptian hieroglyph format control", '\U00013430', false},
+		{"space", ' ', false},
+		{"letter", 'a', false},
+	} {
+		if got := isInvisibleRune(tc.r); got != tc.want {
+			t.Errorf("isInvisibleRune(%U, %s) = %v, want %v", tc.r, tc.name, got, tc.want)
 		}
 	}
 }

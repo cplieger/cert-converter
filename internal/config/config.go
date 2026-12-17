@@ -106,9 +106,8 @@ type Config struct {
 	// deliberately selected a layout; sync-mode cleanup of the OTHER layout's
 	// artifacts is gated on it.
 	LayoutExplicit bool
-	// InputPasswordReady is false when no input password was configured and
-	// empty-password input was not explicitly enabled; PEM sources still work,
-	// while bundle sources fail loud.
+	// InputPasswordReady is false when no input password is configured; PEM
+	// sources still work, while bundle sources fail loud.
 	InputPasswordReady bool
 }
 
@@ -151,9 +150,9 @@ func Load() (Config, error) {
 	warnFallbackDisabled(fallbackInterval)
 	maxScanEntries, scanRepair := maxScanEntriesFromEnv()
 	warnMaxScanEntriesRepaired(scanRepair)
-	// Warned last (see warnPasswordStrength), so the weak-password WARN lands after
-	// the delivery, lifecycle, encoder, fallback and scan-ceiling diagnostics rather
-	// than ahead of them.
+	// Warned last, so the empty-password WARN for an unset password lands after
+	// the lifecycle, encoder, fallback and scan-ceiling diagnostics rather than
+	// ahead of them. A blank value's own WARN was logged during resolution.
 	warnPasswordStrength(pw.Status, pw.Blank)
 
 	return Config{

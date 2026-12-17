@@ -246,6 +246,8 @@ func TestLoad_wiresInputBundlePassword(t *testing.T) {
 		// setting left blank.
 		{name: "an empty value leaves bundle input disabled", emptyEnv: true},
 		{name: "environment value is verbatim", env: " input secret ", want: " input secret ", wantReady: true},
+		// U+0600 is a format character that renders, so this is a password.
+		{name: "a visible format character beside a Hangul filler is kept", env: "\u0600\u3164", want: "\u0600\u3164", wantReady: true},
 		{name: "file wins and loses one trailing newline", env: "ignored", fileBytes: []byte("from-file\n"), want: "from-file", wantReady: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -343,14 +345,19 @@ func TestLoad_refusesBlankInputPasswordFile(t *testing.T) {
 }
 
 // TestLoad_empty_input_password_remedy_names_the_channel_that_supplied_it pins
-// that a blank input file is never answered with "set INPUT_PFX_PASSWORD": the
+// that a blank input file is never answered with "Set INPUT_PFX_PASSWORD": the
 // file wins, so that advice changes nothing.
 func TestLoad_empty_input_password_remedy_names_the_channel_that_supplied_it(t *testing.T) {
-	for _, tc := range []struct{ name, env, file, content, remedy string }{
-		{"blank env", " \t", "", "", emptyInputEnvRemedy},
-		{"blank file", "", "input-password", "\n", emptyInputFileRemedy},
-		{"format-only file", "", "input-password", "\ufeff", emptyInputFileRemedy},
-		{"invisible-only file", "", "input-password", "\u3164", emptyInputFileRemedy},
+	envActions := []string{"Set INPUT_PFX_PASSWORD", "unset it"}
+	fileActions := []string{"into the file INPUT_PFX_PASSWORD_FILE names", "unset INPUT_PFX_PASSWORD_FILE"}
+	for _, tc := range []struct {
+		name, env, file, content, remedy string
+		actions                          []string
+	}{
+		{"blank env", " \t", "", "", emptyInputEnvRemedy, envActions},
+		{"blank file", "", "input-password", "\n", emptyInputFileRemedy, fileActions},
+		{"format-only file", "", "input-password", "\ufeff", emptyInputFileRemedy, fileActions},
+		{"invisible-only file", "", "input-password", "\u3164", emptyInputFileRemedy, fileActions},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateFormatConfig(t)
@@ -372,25 +379,12 @@ func TestLoad_empty_input_password_remedy_names_the_channel_that_supplied_it(t *
 			if !strings.HasSuffix(err.Error(), ". "+tc.remedy) {
 				t.Errorf("Load(%s) error = %q, want it to end with %q", tc.name, err, tc.remedy)
 			}
+			for _, action := range tc.actions {
+				if !strings.Contains(err.Error(), action) {
+					t.Errorf("Load(%s) error = %q, want the remedy to say %q", tc.name, err, action)
+				}
+			}
 		})
-	}
-}
-
-// TestLoad_refusesInvisibleOnlyInputPasswordFile pins that a mounted input secret
-// holding only a byte-order mark is refused rather than read as "no password
-// configured": envx does not call it blank, so only the file channel's own
-// configured-ness keeps bundle decoding from being silently switched off.
-func TestLoad_refusesInvisibleOnlyInputPasswordFile(t *testing.T) {
-	isolateFormatConfig(t)
-	file := filepath.Join(t.TempDir(), "input-password")
-	if err := os.WriteFile(file, []byte("\ufeff"), 0o600); err != nil {
-		t.Fatalf("setup: write input password file: %v", err)
-	}
-	t.Setenv("INPUT_PFX_PASSWORD_FILE", file)
-
-	_, err := Load()
-	if !errors.Is(err, errEmptyInputPassword) {
-		t.Errorf("Load(INPUT_PFX_PASSWORD_FILE holding only U+FEFF) = %v, want errEmptyInputPassword", err)
 	}
 }
 
@@ -462,9 +456,13 @@ func TestLoad_reportsWhichChannelSuppliedTheInputPassword(t *testing.T) {
 				t.Errorf("Load(env=%q, file set=%v) logged %q = %v, want %v (logs %v)",
 					tc.env, tc.file != "", delivered, got, tc.wantDelivered, logs.Messages())
 			}
-			if got := logs.HasAttr(keyIgnoredWarn, "key", "INPUT_PFX_PASSWORD"); got != tc.wantConflict {
-				t.Errorf("Load(env=%q, file set=%v) warned about both channels = %v, want %v (logs %v)",
-					tc.env, tc.file != "", got, tc.wantConflict, logs.Messages())
+			want := 0
+			if tc.wantConflict {
+				want = 1
+			}
+			if got, all := keyIgnoredWarns(logs, "INPUT_PFX_PASSWORD"), logs.Count(keyIgnoredWarn); got != want || all != want {
+				t.Errorf("Load(env=%q, file set=%v) logged %d %s WARNs naming INPUT_PFX_PASSWORD and INPUT_PFX_PASSWORD_FILE (%d records in all), want exactly %d (logs %v)",
+					tc.env, tc.file != "", got, keyIgnoredWarn, all, want, logs.Messages())
 			}
 			// Every message, attr key and attr value, so a secret added under any
 			// record or attribute is caught, not only the ones asserted above.

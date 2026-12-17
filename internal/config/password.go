@@ -14,10 +14,8 @@ import (
 )
 
 // errEmptyPassword indicates the resolved PFX password is empty or blank (no
-// visible character: only whitespace, format characters, variation selectors or
-// other default-ignorable code points) and the PFX_ALLOW_EMPTY_PASSWORD opt-out
-// is not set. Each return site appends the remedy for the channel that supplied
-// the value.
+// visible character) and the PFX_ALLOW_EMPTY_PASSWORD opt-out is not set. Each
+// return site appends the remedy for the channel that supplied the value.
 var errEmptyPassword = errors.New(
 	"the resolved PFX password is empty or blank, meaning it holds no visible character",
 )
@@ -45,10 +43,8 @@ const (
 	// passwordEmpty means the password is empty.
 	passwordEmpty passwordStatus = "empty"
 	// passwordInvisibleOnly means the password consists only of whitespace and
-	// default-ignorable code points such as a Hangul filler, which render as
-	// nothing. envx already refuses a value of only whitespace, format
-	// characters and variation selectors as ErrBlankSecret, so this class is
-	// what it lets through.
+	// default-ignorable code points (isInvisibleRune), such as a Hangul filler,
+	// which render as nothing; envx's own blank check lets some of them through.
 	passwordInvisibleOnly passwordStatus = "invisible-only"
 	// passwordConfigured means a real password was supplied.
 	passwordConfigured passwordStatus = "configured"
@@ -131,9 +127,9 @@ func secretFilePath(key envx.Key, source envx.SecretSource) string {
 	return path
 }
 
-// classifyPassword is the single home for the blank-password predicate: every consumer
-// (the empty-password guards, the weak-password WARN, the startup status line) derives
-// from it, so they cannot drift.
+// classifyPassword classifies a value envx returned, after envx refused its own
+// blank set as ErrBlankSecret. The empty-password guards, the weak-password WARN
+// and the startup status line all read this one answer.
 func classifyPassword(password string) passwordStatus {
 	switch {
 	case password == "":
@@ -145,10 +141,8 @@ func classifyPassword(password string) passwordStatus {
 	}
 }
 
-// isInvisibleOnly reports whether every rune of a non-empty password is invisible:
-// whitespace, or a rune that renders as nothing — a Unicode FORMAT character (Cf)
-// such as a byte-order mark, a zero-width space or a soft hyphen, a variation
-// selector, or another default-ignorable code point.
+// isInvisibleOnly reports whether every rune of a non-empty password is
+// whitespace or renders as nothing (isInvisibleRune).
 func isInvisibleOnly(password string) bool {
 	return !strings.ContainsFunc(password, func(r rune) bool {
 		return !unicode.IsSpace(r) && !isInvisibleRune(r)
@@ -242,9 +236,18 @@ func logPasswordDelivery(source envx.SecretSource, password string, blank bool) 
 	}
 }
 
-// isInvisibleRune reports whether r renders as nothing at all.
+// isInvisibleRune reports whether r is a Default_Ignorable_Code_Point, Unicode's
+// derived property for a code point that renders as nothing, built as
+// DerivedCoreProperties.txt (Unicode 17.0.0) builds it: Other_Default_Ignorable_Code_Point,
+// Cf and Variation_Selector, less White_Space, Prepended_Concatenation_Mark and the
+// format controls U+FFF9..U+FFFB and U+13430..U+13440, which render visibly.
 func isInvisibleRune(r rune) bool {
-	return unicode.Is(unicode.Cf, r) ||
-		unicode.Is(unicode.Variation_Selector, r) ||
-		unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r)
+	switch {
+	case unicode.Is(unicode.White_Space, r), unicode.Is(unicode.Prepended_Concatenation_Mark, r),
+		r >= 0xFFF9 && r <= 0xFFFB, r >= 0x13430 && r <= 0x13440:
+		return false
+	}
+	return unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) ||
+		unicode.Is(unicode.Cf, r) ||
+		unicode.Is(unicode.Variation_Selector, r)
 }
