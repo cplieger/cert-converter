@@ -276,7 +276,9 @@ func TestLoad_wiresInputBundlePassword(t *testing.T) {
 
 // TestLoad_refusesUnusableInputBundlePassword pins that an input password
 // that is set but unusable stops the start, an empty one included, with or
-// without the output opt-out, which never applies to input.
+// without the output opt-out, which never applies to input. With the opt-out
+// set, PFX_PASSWORD is unset, so the output runs on the empty password and only
+// the input password can be refused.
 func TestLoad_refusesUnusableInputBundlePassword(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -296,6 +298,9 @@ func TestLoad_refusesUnusableInputBundlePassword(t *testing.T) {
 				isolateFormatConfig(t)
 				setUnlessAbsent(t, "INPUT_PFX_PASSWORD", tc.env)
 				setUnlessAbsent(t, "PFX_ALLOW_EMPTY_PASSWORD", optout)
+				if optout != absent {
+					unsetEnv(t, "PFX_PASSWORD")
+				}
 				if tc.file != "" {
 					t.Setenv("INPUT_PFX_PASSWORD_FILE", tc.file)
 				}
@@ -535,7 +540,8 @@ func TestLoad_refusedInputPasswordFileNeverFallsBack(t *testing.T) {
 		{"unencodable file", "pw-\U0001F600", errUnencodablePassword},
 	} {
 		// The output opt-out never applies to input, so each file is refused
-		// with it set too.
+		// with it set too, and then with PFX_PASSWORD unset, so the output
+		// runs on the empty password.
 		for _, optout := range []string{absent, "true"} {
 			t.Run(tc.name+", PFX_ALLOW_EMPTY_PASSWORD "+optout, func(t *testing.T) {
 				isolateFormatConfig(t)
@@ -546,6 +552,9 @@ func TestLoad_refusedInputPasswordFileNeverFallsBack(t *testing.T) {
 				t.Setenv("INPUT_PFX_PASSWORD", "a-real-password")
 				t.Setenv("INPUT_PFX_PASSWORD_FILE", file)
 				setUnlessAbsent(t, "PFX_ALLOW_EMPTY_PASSWORD", optout)
+				if optout != absent {
+					unsetEnv(t, "PFX_PASSWORD")
+				}
 
 				if _, err := Load(); !errors.Is(err, tc.cause) {
 					t.Fatalf("Load(%s, INPUT_PFX_PASSWORD set) = %v, want errors.Is(..., %v)", tc.name, err, tc.cause)
