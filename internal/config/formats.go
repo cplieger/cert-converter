@@ -137,9 +137,9 @@ func resolveInputPassword() (resolvedInputPassword, error) {
 		}
 	}
 	status := classifyPassword(password)
-	if encErr := checkPasswordEncodable(password); encErr != nil {
-		return resolvedInputPassword{}, fmt.Errorf("%w. The value was supplied via %s", encErr, inputPasswordChannel(source))
-	}
+	// The blank refusal comes before the encodability check, as in
+	// resolvePassword: a value of supplementary invisible code points is blank,
+	// and its remedy is a real password, not a re-encoding.
 	if status != passwordConfigured {
 		if !configured {
 			return resolvedInputPassword{}, nil
@@ -152,6 +152,9 @@ func resolveInputPassword() (resolvedInputPassword, error) {
 			return resolvedInputPassword{}, fmt.Errorf("%w: %w. %s", errEmptyInputPassword, blankSecret, remedy)
 		}
 		return resolvedInputPassword{}, fmt.Errorf("%w. %s", errEmptyInputPassword, remedy)
+	}
+	if encErr := checkPasswordEncodable(password); encErr != nil {
+		return resolvedInputPassword{}, fmt.Errorf("%w. The value was supplied via %s", encErr, inputPasswordChannel(source))
 	}
 	if source == envx.SecretSourceFile {
 		slog.Info("input bundle password configured", "source", inputPasswordChannel(source))

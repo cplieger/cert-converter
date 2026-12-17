@@ -284,6 +284,7 @@ func TestLoad_refusesUnusableInputBundlePassword(t *testing.T) {
 	}{
 		{name: "missing secret file", file: filepath.Join(t.TempDir(), "absent"), cause: envx.ErrSecretFileUnreadable},
 		{name: "blank environment password", env: " \t", cause: errEmptyInputPassword},
+		{name: "supplementary invisible-only environment password", env: "\U000E01F0", cause: errEmptyInputPassword},
 		{name: "unencodable environment password", env: "supplementary \U0001F600", cause: errUnencodablePassword},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -518,6 +519,7 @@ func TestLoad_refusedInputPasswordFileNeverFallsBack(t *testing.T) {
 		{"blank file", "\n", errEmptyInputPassword},
 		{"format-only file", "\ufeff", errEmptyInputPassword},
 		{"invisible-only file", "\u3164", errEmptyInputPassword},
+		{"supplementary invisible-only file", "\U000E01F0", errEmptyInputPassword},
 		{"unencodable file", "pw-\U0001F600", errUnencodablePassword},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
