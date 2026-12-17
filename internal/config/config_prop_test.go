@@ -131,26 +131,26 @@ func TestParseFallbackInterval_clamps_every_value_above_the_ceiling(t *testing.T
 // named for that class, not for rendering: NUL and U+FFFD are outside it, and
 // U+0600, a prepended concatenation mark, is subtracted from it.
 func TestClassifyPassword_blankness_matches_the_visible_content(t *testing.T) {
-	invisible := []rune{' ', '\t', '\n', '\r', '\u00a0', '\u3000', '\u2028', '\ufeff', '\u200b', '\u00ad', '\u2060', '\u3164', '\U000E01F0'}
-	visible := []rune{'a', 'Z', '9', '!', 'é', '日', '\x00', '\ufffd', '\u0600'}
+	blank := []rune{' ', '\t', '\n', '\r', '\u00a0', '\u3000', '\u2028', '\ufeff', '\u200b', '\u00ad', '\u2060', '\u3164', '\U000E01F0'}
+	outsideBlank := []rune{'a', 'Z', '9', '!', 'é', '日', '\x00', '\ufffd', '\u0600'}
 	rapid.Check(t, func(t *rapid.T) {
 		runes := rapid.SliceOf(rapid.OneOf(
-			rapid.SampledFrom(invisible),
-			rapid.SampledFrom(visible),
+			rapid.SampledFrom(blank),
+			rapid.SampledFrom(outsideBlank),
 		)).Draw(t, "runes")
 		password := string(runes)
-		hasVisible := false
+		hasOutside := false
 		for _, r := range runes {
-			if slices.Contains(visible, r) {
-				hasVisible = true
+			if slices.Contains(outsideBlank, r) {
+				hasOutside = true
 				break
 			}
 		}
 
 		status := classifyPassword(password)
-		if hasVisible != (status == passwordConfigured) {
-			t.Fatalf("classifyPassword(%q) = %q, but the value %s a visible rune: a password nobody can read must never classify as configured",
-				password, status, map[bool]string{true: "carries", false: "carries no"}[hasVisible])
+		if hasOutside != (status == passwordConfigured) {
+			t.Fatalf("classifyPassword(%q) = %q, but the value %s a rune outside the blank class: only such a rune makes a password configured",
+				password, status, map[bool]string{true: "carries", false: "carries no"}[hasOutside])
 		}
 		// Each blank class describes what the value actually is, so the WARN the
 		// operator reads matches the value they configured.

@@ -227,8 +227,9 @@ func logPasswordDelivery(source envx.SecretSource, password string, blank bool) 
 	case source == envx.SecretSourceFile:
 		slog.Info("PFX password configured", "source", passwordChannel(source))
 	}
-	// Channel-agnostic: envx delivers the configured value verbatim on both
-	// channels, so edge whitespace is part of the password however it arrived.
+	// Channel-agnostic: once envx has removed at most one trailing line ending
+	// from a file, any edge whitespace left is part of the password, however
+	// it arrived.
 	if password != strings.TrimSpace(password) {
 		slog.Warn("the PFX password has leading or trailing whitespace, which is part of the password embedded in every PFX file",
 			"source", passwordChannel(source),

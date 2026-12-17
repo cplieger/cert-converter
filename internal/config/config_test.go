@@ -897,7 +897,7 @@ func TestLoad_password_file_log_records_source_without_secret_or_path(t *testing
 	if err := os.WriteFile(path, []byte(secret+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PFX_PASSWORD", "")
+	unsetEnv(t, "PFX_PASSWORD")
 	t.Setenv("PFX_PASSWORD_FILE", path)
 
 	logs := capture.Default(t)
@@ -1258,7 +1258,7 @@ func TestLoad_blank_secret_file_obeys_the_same_optout(t *testing.T) {
 	}
 
 	t.Run("blank file without the opt-out is errEmptyPassword", func(t *testing.T) {
-		t.Setenv("PFX_PASSWORD", "")
+		unsetEnv(t, "PFX_PASSWORD")
 		t.Setenv("PFX_PASSWORD_FILE", blankFile(t))
 		t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
 
@@ -1268,7 +1268,7 @@ func TestLoad_blank_secret_file_obeys_the_same_optout(t *testing.T) {
 	})
 
 	t.Run("blank file with the opt-out starts", func(t *testing.T) {
-		t.Setenv("PFX_PASSWORD", "")
+		unsetEnv(t, "PFX_PASSWORD")
 		t.Setenv("PFX_PASSWORD_FILE", blankFile(t))
 		t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "true")
 
@@ -1301,7 +1301,7 @@ func TestLoad_blank_secret_file_obeys_the_same_optout(t *testing.T) {
 	// instruction names the action that actually helps. The empty-password
 	// condition itself must still surface at WARN.
 	t.Run("the only guidance is to write the secret into the mounted file", func(t *testing.T) {
-		t.Setenv("PFX_PASSWORD", "")
+		unsetEnv(t, "PFX_PASSWORD")
 		t.Setenv("PFX_PASSWORD_FILE", blankFile(t))
 		t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "true")
 
@@ -1364,7 +1364,7 @@ func TestLoad_blank_secret_file_error_names_the_file_variable(t *testing.T) {
 	if err := os.WriteFile(path, []byte("  \n\t"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PFX_PASSWORD", "")
+	unsetEnv(t, "PFX_PASSWORD")
 	t.Setenv("PFX_PASSWORD_FILE", path)
 	t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
 
@@ -1402,12 +1402,13 @@ const (
 func TestLoad_empty_password_remedy_names_the_channel_that_supplied_it(t *testing.T) {
 	for _, tc := range []struct {
 		name, env, file, content, remedy string
+		envxBlank                        bool // envx itself refused the value as blank
 	}{
-		{"unset", absent, absent, "", wantOutputEnvRemedy},
-		{"empty env", "", absent, "", wantOutputEnvRemedy},
-		{"whitespace env", " \t", absent, "", wantOutputEnvRemedy},
-		{"whitespace file", absent, "pfx", "  \n", wantOutputFileRemedy},
-		{"Hangul filler file", absent, "pfx", "\u3164", wantOutputFileRemedy},
+		{"unset", absent, absent, "", wantOutputEnvRemedy, false},
+		{"empty env", "", absent, "", wantOutputEnvRemedy, true},
+		{"whitespace env", " \t", absent, "", wantOutputEnvRemedy, true},
+		{"whitespace file", absent, "pfx", "  \n", wantOutputFileRemedy, true},
+		{"Hangul filler file", absent, "pfx", "\u3164", wantOutputFileRemedy, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setUnlessAbsent(t, "PFX_PASSWORD", tc.env)
@@ -1428,6 +1429,9 @@ func TestLoad_empty_password_remedy_names_the_channel_that_supplied_it(t *testin
 			}
 			if !strings.HasSuffix(err.Error(), ". "+tc.remedy) {
 				t.Errorf("Load(%s) error = %q, want it to end with %q", tc.name, err, tc.remedy)
+			}
+			if got := errors.Is(err, envx.ErrBlankSecret); got != tc.envxBlank {
+				t.Errorf("Load(%s) error = %v carries envx.ErrBlankSecret = %v, want %v", tc.name, err, got, tc.envxBlank)
 			}
 		})
 	}
@@ -1502,7 +1506,7 @@ func TestLoad_warns_when_a_mounted_secret_password_is_padded(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.contents), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("PFX_PASSWORD", "")
+			unsetEnv(t, "PFX_PASSWORD")
 			t.Setenv("PFX_PASSWORD_FILE", path)
 			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
 
@@ -1837,7 +1841,7 @@ func TestLoad_unencodable_secret_file_names_the_file_channel(t *testing.T) {
 	if err := os.WriteFile(path, []byte(secret), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PFX_PASSWORD", "")
+	unsetEnv(t, "PFX_PASSWORD")
 	t.Setenv("PFX_PASSWORD_FILE", path)
 	t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
 
@@ -1967,9 +1971,9 @@ func TestLoad_refuses_an_invisible_only_password_on_both_channels(t *testing.T) 
 }
 
 // TestLoad_keeps_a_password_with_a_visible_format_character pins the visible edge
-// of the blank class: U+0600 is a format character that renders, so a value
-// holding it beside a Hangul filler is a real password on both channels, with or
-// without the opt-out. Serial: it mutates env.
+// of the blank class: U+0600 is a Prepended_Concatenation_Mark, which the class
+// subtracts, so a value holding it beside a Hangul filler is a real password on
+// both channels, with or without the opt-out. Serial: it mutates env.
 func TestLoad_keeps_a_password_with_a_visible_format_character(t *testing.T) {
 	const password = "\u0600\u3164"
 	for _, channel := range []string{"PFX_PASSWORD", "PFX_PASSWORD_FILE"} {
@@ -2013,8 +2017,8 @@ func TestIsInvisibleRune_follows_Default_Ignorable_Code_Point(t *testing.T) {
 		{"interlinear annotation anchor", '\ufff9', false},
 		{"interlinear annotation terminator", '\ufffb', false},
 		{"Egyptian hieroglyph format control", '\U00013430', false},
-		{"last Egyptian hieroglyph format control", '\U0001343F', false},
-		{"U+13440, the end of the subtracted Egyptian range", '\U00013440', false},
+		{"last Cf point of the subtracted Egyptian range", '\U0001343F', false},
+		{"Mn mirroring mark at the end of the subtracted Egyptian range", '\U00013440', false},
 		{"space", ' ', false},
 		{"letter", 'a', false},
 	} {

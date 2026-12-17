@@ -242,7 +242,8 @@ func TestLoad_wiresInputBundlePassword(t *testing.T) {
 	}{
 		{name: "unset leaves bundle input disabled"},
 		{name: "environment value is verbatim", env: " input secret ", want: " input secret ", wantReady: true},
-		// U+0600 is a format character that renders, so this is a password.
+		// U+0600 is a Prepended_Concatenation_Mark, which the blank class
+		// subtracts, so this is a password.
 		{name: "a visible format character beside a Hangul filler is kept", env: "\u0600\u3164", want: "\u0600\u3164", wantReady: true},
 		{name: "file wins and loses one trailing newline", env: "ignored", fileBytes: []byte("from-file\n"), want: "from-file", wantReady: true},
 	} {
@@ -278,14 +279,15 @@ func TestLoad_wiresInputBundlePassword(t *testing.T) {
 // without the output opt-out, which never applies to input.
 func TestLoad_refusesUnusableInputBundlePassword(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		env   string
-		file  string
-		cause error
+		name      string
+		env       string
+		file      string
+		cause     error
+		envxBlank bool // envx itself refused the value as blank
 	}{
 		{name: "missing secret file", env: absent, file: filepath.Join(t.TempDir(), "absent"), cause: envx.ErrSecretFileUnreadable},
-		{name: "empty environment password", env: "", cause: errEmptyInputPassword},
-		{name: "blank environment password", env: " \t", cause: errEmptyInputPassword},
+		{name: "empty environment password", env: "", cause: errEmptyInputPassword, envxBlank: true},
+		{name: "blank environment password", env: " \t", cause: errEmptyInputPassword, envxBlank: true},
 		{name: "supplementary invisible-only environment password", env: "\U000E01F0", cause: errEmptyInputPassword},
 		{name: "unencodable environment password", env: "supplementary \U0001F600", cause: errUnencodablePassword},
 	} {
@@ -300,6 +302,9 @@ func TestLoad_refusesUnusableInputBundlePassword(t *testing.T) {
 				_, err := Load()
 				if !errors.Is(err, tc.cause) {
 					t.Errorf("Load() error = %v, want errors.Is(..., %v)", err, tc.cause)
+				}
+				if got := errors.Is(err, envx.ErrBlankSecret); got != tc.envxBlank {
+					t.Errorf("Load() error = %v carries envx.ErrBlankSecret = %v, want %v", err, got, tc.envxBlank)
 				}
 			})
 		}
@@ -457,9 +462,13 @@ func TestLoad_reportsWhichChannelSuppliedTheInputPassword(t *testing.T) {
 				t.Errorf("Load(env=%q, file set=%v) logged %q with source=INPUT_PFX_PASSWORD_FILE = %v, want %v (logs %v)",
 					tc.env, tc.file != "", delivered, gotDelivered, tc.wantDelivered, logs.Messages())
 			}
-			if got := logs.Count(delivered) == 1; got != tc.wantDelivered {
-				t.Errorf("Load(env=%q, file set=%v) logged %q = %v, want %v (logs %v)",
-					tc.env, tc.file != "", delivered, got, tc.wantDelivered, logs.Messages())
+			wantRecords := 0
+			if tc.wantDelivered {
+				wantRecords = 1
+			}
+			if all, info := logs.Count(delivered), logs.CountLevel(slog.LevelInfo, delivered); all != wantRecords || info != wantRecords {
+				t.Errorf("Load(env=%q, file set=%v) logged %d %q records, %d at INFO, want exactly %d at INFO (logs %v)",
+					tc.env, tc.file != "", all, delivered, info, wantRecords, logs.Messages())
 			}
 			want := 0
 			if tc.wantConflict {
@@ -525,18 +534,23 @@ func TestLoad_refusedInputPasswordFileNeverFallsBack(t *testing.T) {
 		{"supplementary invisible-only file", "\U000E01F0", errEmptyInputPassword},
 		{"unencodable file", "pw-\U0001F600", errUnencodablePassword},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			isolateFormatConfig(t)
-			file := filepath.Join(t.TempDir(), "input-password")
-			if err := os.WriteFile(file, []byte(tc.content), 0o600); err != nil {
-				t.Fatalf("setup: write input password file: %v", err)
-			}
-			t.Setenv("INPUT_PFX_PASSWORD", "a-real-password")
-			t.Setenv("INPUT_PFX_PASSWORD_FILE", file)
+		// The output opt-out never applies to input, so each file is refused
+		// with it set too.
+		for _, optout := range []string{absent, "true"} {
+			t.Run(tc.name+", PFX_ALLOW_EMPTY_PASSWORD "+optout, func(t *testing.T) {
+				isolateFormatConfig(t)
+				file := filepath.Join(t.TempDir(), "input-password")
+				if err := os.WriteFile(file, []byte(tc.content), 0o600); err != nil {
+					t.Fatalf("setup: write input password file: %v", err)
+				}
+				t.Setenv("INPUT_PFX_PASSWORD", "a-real-password")
+				t.Setenv("INPUT_PFX_PASSWORD_FILE", file)
+				setUnlessAbsent(t, "PFX_ALLOW_EMPTY_PASSWORD", optout)
 
-			if _, err := Load(); !errors.Is(err, tc.cause) {
-				t.Fatalf("Load(%s, INPUT_PFX_PASSWORD set) = %v, want errors.Is(..., %v)", tc.name, err, tc.cause)
-			}
-		})
+				if _, err := Load(); !errors.Is(err, tc.cause) {
+					t.Fatalf("Load(%s, INPUT_PFX_PASSWORD set) = %v, want errors.Is(..., %v)", tc.name, err, tc.cause)
+				}
+			})
+		}
 	}
 }
