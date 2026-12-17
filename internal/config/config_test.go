@@ -367,17 +367,19 @@ func messageIndex(t *testing.T, logs *capture.Recorder, sub string) int {
 
 // TestLoad_emits_the_empty_password_warning_last pins the emission order Load
 // chooses deliberately: the WARN for an unset password under the opt-out is
-// emitted after the lifecycle, encoder and fallback diagnostics, so the records
+// emitted after the lifecycle, encoder, fallback and scan-ceiling diagnostics, so the records
 // explaining the rest of the configuration are not buried beneath it. Nothing
 // else pins the order, so moving the call back beside the classification that
 // feeds it would silently reshuffle every startup log with the suite still green.
 // Serial: it swaps slog.Default().
 func TestLoad_emits_the_empty_password_warning_last(t *testing.T) {
-	t.Setenv("PFX_PASSWORD", "")
+	// PFX_PASSWORD stays unset (TestMain): an empty one is blank, which has
+	// its own WARN.
 	t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "true")
 	t.Setenv("OUTPUT_LIFECYCLE", "delete")
 	t.Setenv("PFX_ENCODER", "modern2029")
 	t.Setenv("FALLBACK_SCAN_HOURS", "abc")
+	t.Setenv("MAX_SCAN_ENTRIES", "abc")
 
 	logs := capture.Default(t)
 
@@ -390,6 +392,7 @@ func TestLoad_emits_the_empty_password_warning_last(t *testing.T) {
 		"unknown OUTPUT_LIFECYCLE",
 		"unknown PFX_ENCODER",
 		"invalid FALLBACK_SCAN_HOURS",
+		"invalid MAX_SCAN_ENTRIES",
 	} {
 		if i := messageIndex(t, logs, earlier); i > strength {
 			t.Errorf("Load() logged %q at index %d, after the password-strength WARN at index %d: the strength WARN is emitted last so the diagnostics explaining the configuration are not buried beneath it (logs %v)",
@@ -788,16 +791,17 @@ func TestLoad_password_status_agrees_with_its_warning(t *testing.T) {
 		wantStatus  passwordStatus
 		wantWarnSub string
 	}{
-		{"empty reports empty", "", passwordEmpty, "PFX_PASSWORD is empty"},
-		// envx refuses a value with no visible character, and the opt-out lets
-		// it through as the empty password.
+		{"unset reports empty", absent, passwordEmpty, "PFX_PASSWORD is empty"},
+		// envx refuses a set value with no visible character, the empty string
+		// included, and the opt-out lets it through as the empty password.
+		{"empty is blank, so empty", "", passwordEmpty, "PFX_PASSWORD is blank"},
 		{"single space is blank, so empty", " ", passwordEmpty, "PFX_PASSWORD is blank"},
 		{"tab and newline are blank, so empty", "\t\n ", passwordEmpty, "PFX_PASSWORD is blank"},
 		{"real value is configured", "s3cret", passwordConfigured, ""},
 		{"padded value is configured", "  s3cret  ", passwordConfigured, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("PFX_PASSWORD", tc.password)
+			setUnlessAbsent(t, "PFX_PASSWORD", tc.password)
 			// A blank password only reaches the warning with the opt-out set;
 			// without it Load refuses to start (errEmptyPassword).
 			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "true")
@@ -893,7 +897,7 @@ func TestLoad_password_file_log_records_source_without_secret_or_path(t *testing
 	if err := os.WriteFile(path, []byte(secret+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PFX_PASSWORD", "")
+	unsetEnv(t, "PFX_PASSWORD")
 	t.Setenv("PFX_PASSWORD_FILE", path)
 
 	logs := capture.Default(t)
@@ -1254,7 +1258,7 @@ func TestLoad_blank_secret_file_obeys_the_same_optout(t *testing.T) {
 	}
 
 	t.Run("blank file without the opt-out is errEmptyPassword", func(t *testing.T) {
-		t.Setenv("PFX_PASSWORD", "")
+		unsetEnv(t, "PFX_PASSWORD")
 		t.Setenv("PFX_PASSWORD_FILE", blankFile(t))
 		t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
 
@@ -1264,7 +1268,7 @@ func TestLoad_blank_secret_file_obeys_the_same_optout(t *testing.T) {
 	})
 
 	t.Run("blank file with the opt-out starts", func(t *testing.T) {
-		t.Setenv("PFX_PASSWORD", "")
+		unsetEnv(t, "PFX_PASSWORD")
 		t.Setenv("PFX_PASSWORD_FILE", blankFile(t))
 		t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "true")
 
@@ -1297,7 +1301,7 @@ func TestLoad_blank_secret_file_obeys_the_same_optout(t *testing.T) {
 	// instruction names the action that actually helps. The empty-password
 	// condition itself must still surface at WARN.
 	t.Run("the only guidance is to write the secret into the mounted file", func(t *testing.T) {
-		t.Setenv("PFX_PASSWORD", "")
+		unsetEnv(t, "PFX_PASSWORD")
 		t.Setenv("PFX_PASSWORD_FILE", blankFile(t))
 		t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "true")
 
@@ -1360,7 +1364,7 @@ func TestLoad_blank_secret_file_error_names_the_file_variable(t *testing.T) {
 	if err := os.WriteFile(path, []byte("  \n\t"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PFX_PASSWORD", "")
+	unsetEnv(t, "PFX_PASSWORD")
 	t.Setenv("PFX_PASSWORD_FILE", path)
 	t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
 
@@ -1377,30 +1381,37 @@ func TestLoad_blank_secret_file_error_names_the_file_variable(t *testing.T) {
 	if strings.Contains(err.Error(), path) {
 		t.Errorf("Load(blank password file) error = %q, names the secret file path %q", err, path)
 	}
-	if !strings.HasSuffix(err.Error(), ". "+emptyOutputFileRemedy) {
+	if !strings.HasSuffix(err.Error(), ". "+wantOutputFileRemedy) {
 		t.Errorf("Load(blank password file) error = %q, want remediation for the configured file channel", err)
 	}
 }
 
+// The output remedies as an operator must read them, written apart from the
+// constants so a shortened remedy fails the tests that check it.
+const (
+	wantOutputEnvRemedy  = "Set PFX_PASSWORD, or set PFX_ALLOW_EMPTY_PASSWORD=true"
+	wantOutputFileRemedy = "Write a password into the file PFX_PASSWORD_FILE names, or unset PFX_PASSWORD_FILE and set PFX_PASSWORD, or set PFX_ALLOW_EMPTY_PASSWORD=true"
+)
+
 // TestLoad_empty_password_remedy_names_the_channel_that_supplied_it pins that
-// each refused output value is answered with the fix for its own channel, from
-// both checks: an unset password, whitespace envx refuses on either channel, and
-// a Hangul filler only the app finds blank. A blank file is never answered with
-// "Set PFX_PASSWORD": the file wins, so that advice changes nothing.
+// each refused output value is answered with the whole fix for its own channel,
+// from both checks: an unset password, an empty or whitespace value envx refuses
+// on either channel, and a Hangul filler only the app finds blank. A blank file
+// is never answered with "Set PFX_PASSWORD": the file wins, so that advice
+// changes nothing.
 func TestLoad_empty_password_remedy_names_the_channel_that_supplied_it(t *testing.T) {
-	envActions := []string{"Set PFX_PASSWORD", "PFX_ALLOW_EMPTY_PASSWORD=true"}
-	fileActions := []string{"into the file PFX_PASSWORD_FILE names", "unset PFX_PASSWORD_FILE", "PFX_ALLOW_EMPTY_PASSWORD=true"}
 	for _, tc := range []struct {
 		name, env, file, content, remedy string
-		actions                          []string
+		envxBlank                        bool // envx itself refused the value as blank
 	}{
-		{"unset", "", absent, "", emptyOutputEnvRemedy, envActions},
-		{"whitespace env", " \t", absent, "", emptyOutputEnvRemedy, envActions},
-		{"whitespace file", "", "pfx", "  \n", emptyOutputFileRemedy, fileActions},
-		{"Hangul filler file", "", "pfx", "\u3164", emptyOutputFileRemedy, fileActions},
+		{"unset", absent, absent, "", wantOutputEnvRemedy, false},
+		{"empty env", "", absent, "", wantOutputEnvRemedy, true},
+		{"whitespace env", " \t", absent, "", wantOutputEnvRemedy, true},
+		{"whitespace file", absent, "pfx", "  \n", wantOutputFileRemedy, true},
+		{"Hangul filler file", absent, "pfx", "\u3164", wantOutputFileRemedy, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("PFX_PASSWORD", tc.env)
+			setUnlessAbsent(t, "PFX_PASSWORD", tc.env)
 			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
 			if tc.file != absent {
 				path := filepath.Join(t.TempDir(), tc.file)
@@ -1419,10 +1430,8 @@ func TestLoad_empty_password_remedy_names_the_channel_that_supplied_it(t *testin
 			if !strings.HasSuffix(err.Error(), ". "+tc.remedy) {
 				t.Errorf("Load(%s) error = %q, want it to end with %q", tc.name, err, tc.remedy)
 			}
-			for _, action := range tc.actions {
-				if !strings.Contains(err.Error(), action) {
-					t.Errorf("Load(%s) error = %q, want the remedy to say %q", tc.name, err, action)
-				}
+			if got := errors.Is(err, envx.ErrBlankSecret); got != tc.envxBlank {
+				t.Errorf("Load(%s) error = %v carries envx.ErrBlankSecret = %v, want %v", tc.name, err, got, tc.envxBlank)
 			}
 		})
 	}
@@ -1497,7 +1506,7 @@ func TestLoad_warns_when_a_mounted_secret_password_is_padded(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.contents), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("PFX_PASSWORD", "")
+			unsetEnv(t, "PFX_PASSWORD")
 			t.Setenv("PFX_PASSWORD_FILE", path)
 			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
 
@@ -1570,8 +1579,9 @@ func TestLoad_uses_the_env_password_verbatim(t *testing.T) {
 // PFX_PASSWORD_FILE wins by design, so a PFX_PASSWORD set beside it is ignored: an
 // operator who edits the wrong one gets a successful startup and bundles carrying
 // the other password, and only finds out when a consumer cannot open a .pfx. envx
-// owns the warning (envx.secret.key_ignored, naming both variables and no value);
-// this pins that the operator still gets it. Serial: it swaps slog.Default().
+// owns the warning (envx.secret.key_ignored, naming both variables and no value),
+// for a PFX_PASSWORD set beside the file even to the empty string; this pins that
+// the operator still gets it. Serial: it swaps slog.Default().
 func TestLoad_warns_when_both_password_channels_are_set(t *testing.T) {
 	const basename = "sentinel-output-basename"
 	path := filepath.Join(t.TempDir(), basename)
@@ -1584,13 +1594,14 @@ func TestLoad_warns_when_both_password_channels_are_set(t *testing.T) {
 		wantWarn        bool
 	}{
 		{"both set warns", "from-env", path, true},
-		{"file only is quiet", "", path, false},
+		{"an empty PFX_PASSWORD beside the file warns", "", path, true},
+		{"file only is quiet", absent, path, false},
 		{"env only is quiet", "from-env", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := capture.Default(t)
 
-			t.Setenv("PFX_PASSWORD", tc.env)
+			setUnlessAbsent(t, "PFX_PASSWORD", tc.env)
 			if tc.file != "" {
 				t.Setenv("PFX_PASSWORD_FILE", tc.file)
 			}
@@ -1614,7 +1625,7 @@ func TestLoad_warns_when_both_password_channels_are_set(t *testing.T) {
 						t.Errorf("the log leaked %q in message %q", needle, r.Message)
 					}
 					r.Attrs(func(a slog.Attr) bool {
-						if strings.Contains(a.Value.String(), needle) {
+						if strings.Contains(a.Key, needle) || strings.Contains(a.Value.String(), needle) {
 							t.Errorf("the log leaked %q in attr %s=%v on %q", needle, a.Key, a.Value, r.Message)
 						}
 						return true
@@ -1830,7 +1841,7 @@ func TestLoad_unencodable_secret_file_names_the_file_channel(t *testing.T) {
 	if err := os.WriteFile(path, []byte(secret), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PFX_PASSWORD", "")
+	unsetEnv(t, "PFX_PASSWORD")
 	t.Setenv("PFX_PASSWORD_FILE", path)
 	t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
 
@@ -1960,9 +1971,9 @@ func TestLoad_refuses_an_invisible_only_password_on_both_channels(t *testing.T) 
 }
 
 // TestLoad_keeps_a_password_with_a_visible_format_character pins the visible edge
-// of the blank class: U+0600 is a format character that renders, so a value
-// holding it beside a Hangul filler is a real password on both channels, with or
-// without the opt-out. Serial: it mutates env.
+// of the blank class: U+0600 is a Prepended_Concatenation_Mark, which the class
+// subtracts, so a value holding it beside a Hangul filler is a real password on
+// both channels, with or without the opt-out. Serial: it mutates env.
 func TestLoad_keeps_a_password_with_a_visible_format_character(t *testing.T) {
 	const password = "\u0600\u3164"
 	for _, channel := range []string{"PFX_PASSWORD", "PFX_PASSWORD_FILE"} {
@@ -1985,8 +1996,10 @@ func TestLoad_keeps_a_password_with_a_visible_format_character(t *testing.T) {
 }
 
 // TestIsInvisibleRune_follows_Default_Ignorable_Code_Point pins each set the
-// derivation adds and subtracts, read from Unicode 17.0.0's
-// DerivedCoreProperties.txt.
+// derivation adds, and each subtraction that changes the result at both ends
+// of its range, read from Unicode 17.0.0's DerivedCoreProperties.txt. The
+// White_Space subtraction changes nothing on these tables, since no White_Space
+// code point is in an added set, so the space row only guards it.
 func TestIsInvisibleRune_follows_Default_Ignorable_Code_Point(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -2002,7 +2015,10 @@ func TestIsInvisibleRune_follows_Default_Ignorable_Code_Point(t *testing.T) {
 		{"prepended concatenation mark", '\u0600', false},
 		{"supplementary prepended concatenation mark", '\U000110BD', false},
 		{"interlinear annotation anchor", '\ufff9', false},
+		{"interlinear annotation terminator", '\ufffb', false},
 		{"Egyptian hieroglyph format control", '\U00013430', false},
+		{"last Cf point of the subtracted Egyptian range", '\U0001343F', false},
+		{"Mn mirroring mark at the end of the subtracted Egyptian range", '\U00013440', false},
 		{"space", ' ', false},
 		{"letter", 'a', false},
 	} {
@@ -2034,8 +2050,10 @@ func setPasswordChannel(t *testing.T, channel, password string) {
 		if err := os.WriteFile(path, []byte(password), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("PFX_PASSWORD", "")
+		unsetEnv(t, "PFX_PASSWORD")
 		t.Setenv("PFX_PASSWORD_FILE", path)
+	case "":
+		// Neither channel: TestMain left both unset.
 	default:
 		t.Fatalf("unknown password channel %q", channel)
 	}
@@ -2068,11 +2086,13 @@ func TestLoad_derives_status_and_warnings_from_one_classification(t *testing.T) 
 		wantStatus passwordStatus
 		wantWarns  []string
 	}{
-		{"env empty", "PFX_PASSWORD", "", passwordEmpty, []string{emptyWarn}},
-		// envx refuses a value with no visible character (whitespace, format
-		// characters, variation selectors) on either channel as ErrBlankSecret,
-		// so it arrives as the empty password: the channel's blank record
-		// reports it and the generic empty-password line is suppressed.
+		{"unset", "", "", passwordEmpty, []string{emptyWarn}},
+		// envx refuses a set value with no visible character (empty, whitespace,
+		// format characters, variation selectors) on either channel as
+		// ErrBlankSecret, so it arrives as the empty password: the channel's
+		// blank record reports it and the generic empty-password line is
+		// suppressed.
+		{"env empty", "PFX_PASSWORD", "", passwordEmpty, []string{blankEnvWarn}},
 		{"env whitespace-only", "PFX_PASSWORD", " \t", passwordEmpty, []string{blankEnvWarn}},
 		{"env format-only", "PFX_PASSWORD", "\ufeff", passwordEmpty, []string{blankEnvWarn}},
 		// A Hangul filler is default-ignorable but no format character, so envx

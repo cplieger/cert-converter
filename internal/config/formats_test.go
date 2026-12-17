@@ -236,23 +236,20 @@ func TestLoad_wiresInputBundlePassword(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		env       string
-		emptyEnv  bool // sets INPUT_PFX_PASSWORD to the empty string
 		fileBytes []byte
 		want      string
 		wantReady bool
 	}{
 		{name: "unset leaves bundle input disabled"},
-		// envx reads an empty variable as unset, as Compose writes KEY= for a
-		// setting left blank.
-		{name: "an empty value leaves bundle input disabled", emptyEnv: true},
 		{name: "environment value is verbatim", env: " input secret ", want: " input secret ", wantReady: true},
-		// U+0600 is a format character that renders, so this is a password.
+		// U+0600 is a Prepended_Concatenation_Mark, which the blank class
+		// subtracts, so this is a password.
 		{name: "a visible format character beside a Hangul filler is kept", env: "\u0600\u3164", want: "\u0600\u3164", wantReady: true},
 		{name: "file wins and loses one trailing newline", env: "ignored", fileBytes: []byte("from-file\n"), want: "from-file", wantReady: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateFormatConfig(t)
-			if tc.env != "" || tc.emptyEnv {
+			if tc.env != "" {
 				t.Setenv("INPUT_PFX_PASSWORD", tc.env)
 			}
 			if tc.fileBytes != nil {
@@ -277,29 +274,45 @@ func TestLoad_wiresInputBundlePassword(t *testing.T) {
 	}
 }
 
+// TestLoad_refusesUnusableInputBundlePassword pins that an input password
+// that is set but unusable stops the start, an empty one included, with or
+// without the output opt-out, which never applies to input. With the opt-out
+// set, PFX_PASSWORD is unset, so the output runs on the empty password and only
+// the input password can be refused.
 func TestLoad_refusesUnusableInputBundlePassword(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		env   string
-		file  string
-		cause error
+		name      string
+		env       string
+		file      string
+		cause     error
+		envxBlank bool // envx itself refused the value as blank
 	}{
-		{name: "missing secret file", file: filepath.Join(t.TempDir(), "absent"), cause: envx.ErrSecretFileUnreadable},
-		{name: "blank environment password", env: " \t", cause: errEmptyInputPassword},
+		{name: "missing secret file", env: absent, file: filepath.Join(t.TempDir(), "absent"), cause: envx.ErrSecretFileUnreadable},
+		{name: "empty environment password", env: "", cause: errEmptyInputPassword, envxBlank: true},
+		{name: "blank environment password", env: " \t", cause: errEmptyInputPassword, envxBlank: true},
 		{name: "supplementary invisible-only environment password", env: "\U000E01F0", cause: errEmptyInputPassword},
 		{name: "unencodable environment password", env: "supplementary \U0001F600", cause: errUnencodablePassword},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			isolateFormatConfig(t)
-			t.Setenv("INPUT_PFX_PASSWORD", tc.env)
-			if tc.file != "" {
-				t.Setenv("INPUT_PFX_PASSWORD_FILE", tc.file)
-			}
-			_, err := Load()
-			if !errors.Is(err, tc.cause) {
-				t.Errorf("Load() error = %v, want errors.Is(..., %v)", err, tc.cause)
-			}
-		})
+		for _, optout := range []string{absent, "true"} {
+			t.Run(tc.name+", PFX_ALLOW_EMPTY_PASSWORD "+optout, func(t *testing.T) {
+				isolateFormatConfig(t)
+				setUnlessAbsent(t, "INPUT_PFX_PASSWORD", tc.env)
+				setUnlessAbsent(t, "PFX_ALLOW_EMPTY_PASSWORD", optout)
+				if optout != absent {
+					unsetEnv(t, "PFX_PASSWORD")
+				}
+				if tc.file != "" {
+					t.Setenv("INPUT_PFX_PASSWORD_FILE", tc.file)
+				}
+				_, err := Load()
+				if !errors.Is(err, tc.cause) {
+					t.Errorf("Load() error = %v, want errors.Is(..., %v)", err, tc.cause)
+				}
+				if got := errors.Is(err, envx.ErrBlankSecret); got != tc.envxBlank {
+					t.Errorf("Load() error = %v carries envx.ErrBlankSecret = %v, want %v", err, got, tc.envxBlank)
+				}
+			})
+		}
 	}
 }
 
@@ -344,24 +357,30 @@ func TestLoad_refusesBlankInputPasswordFile(t *testing.T) {
 	}
 }
 
+// The input remedies as an operator must read them, written apart from the
+// constants so a shortened remedy fails the test that checks it.
+const (
+	wantInputEnvRemedy  = "Set INPUT_PFX_PASSWORD to a password, or unset it to turn PFX input off"
+	wantInputFileRemedy = "Write a password into the file INPUT_PFX_PASSWORD_FILE names, or unset INPUT_PFX_PASSWORD_FILE and set INPUT_PFX_PASSWORD"
+)
+
 // TestLoad_empty_input_password_remedy_names_the_channel_that_supplied_it pins
-// that a blank input file is never answered with "Set INPUT_PFX_PASSWORD": the
-// file wins, so that advice changes nothing.
+// the whole remedy for each channel, and that a blank input file is never
+// answered with "Set INPUT_PFX_PASSWORD": the file wins, so that advice changes
+// nothing.
 func TestLoad_empty_input_password_remedy_names_the_channel_that_supplied_it(t *testing.T) {
-	envActions := []string{"Set INPUT_PFX_PASSWORD", "unset it"}
-	fileActions := []string{"into the file INPUT_PFX_PASSWORD_FILE names", "unset INPUT_PFX_PASSWORD_FILE"}
 	for _, tc := range []struct {
 		name, env, file, content, remedy string
-		actions                          []string
 	}{
-		{"blank env", " \t", "", "", emptyInputEnvRemedy, envActions},
-		{"blank file", "", "input-password", "\n", emptyInputFileRemedy, fileActions},
-		{"format-only file", "", "input-password", "\ufeff", emptyInputFileRemedy, fileActions},
-		{"invisible-only file", "", "input-password", "\u3164", emptyInputFileRemedy, fileActions},
+		{"empty env", "", "", "", wantInputEnvRemedy},
+		{"blank env", " \t", "", "", wantInputEnvRemedy},
+		{"blank file", absent, "input-password", "\n", wantInputFileRemedy},
+		{"format-only file", absent, "input-password", "\ufeff", wantInputFileRemedy},
+		{"invisible-only file", absent, "input-password", "\u3164", wantInputFileRemedy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateFormatConfig(t)
-			t.Setenv("INPUT_PFX_PASSWORD", tc.env)
+			setUnlessAbsent(t, "INPUT_PFX_PASSWORD", tc.env)
 			if tc.file != "" {
 				path := filepath.Join(t.TempDir(), tc.file)
 				if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
@@ -378,11 +397,6 @@ func TestLoad_empty_input_password_remedy_names_the_channel_that_supplied_it(t *
 			}
 			if !strings.HasSuffix(err.Error(), ". "+tc.remedy) {
 				t.Errorf("Load(%s) error = %q, want it to end with %q", tc.name, err, tc.remedy)
-			}
-			for _, action := range tc.actions {
-				if !strings.Contains(err.Error(), action) {
-					t.Errorf("Load(%s) error = %q, want the remedy to say %q", tc.name, err, action)
-				}
 			}
 		})
 	}
@@ -408,7 +422,8 @@ func TestLoad_blankInputPasswordFileErrorKeepsTheFileCause(t *testing.T) {
 // TestLoad_reportsWhichChannelSuppliedTheInputPassword pins the two operator
 // records of the input-password channel pair: the delivery INFO names the file
 // variable only when a file supplied the secret, and envx's ignored-variable WARN
-// fires only when both channels carry a value. Serial: it swaps slog.Default().
+// fires only when both channels are set, the plain one even to the empty string.
+// Serial: it swaps slog.Default().
 func TestLoad_reportsWhichChannelSuppliedTheInputPassword(t *testing.T) {
 	const (
 		delivered = "input bundle password configured"
@@ -430,9 +445,9 @@ func TestLoad_reportsWhichChannelSuppliedTheInputPassword(t *testing.T) {
 	}{
 		{name: "environment only", env: envSecret},
 		{name: "file only", env: absent, file: file, wantDelivered: true},
-		// Present but empty carries no competing value, so a conflict check
-		// keyed on presence alone would fire here.
-		{name: "file beside an empty environment value", env: "", file: file, wantDelivered: true},
+		// Present but empty is still set, so envx says it is ignored for the
+		// file.
+		{name: "file beside an empty environment value", env: "", file: file, wantDelivered: true, wantConflict: true},
 		{name: "both channels", env: envSecret, file: file, wantDelivered: true, wantConflict: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -452,9 +467,13 @@ func TestLoad_reportsWhichChannelSuppliedTheInputPassword(t *testing.T) {
 				t.Errorf("Load(env=%q, file set=%v) logged %q with source=INPUT_PFX_PASSWORD_FILE = %v, want %v (logs %v)",
 					tc.env, tc.file != "", delivered, gotDelivered, tc.wantDelivered, logs.Messages())
 			}
-			if got := logs.Count(delivered) == 1; got != tc.wantDelivered {
-				t.Errorf("Load(env=%q, file set=%v) logged %q = %v, want %v (logs %v)",
-					tc.env, tc.file != "", delivered, got, tc.wantDelivered, logs.Messages())
+			wantRecords := 0
+			if tc.wantDelivered {
+				wantRecords = 1
+			}
+			if all, info := logs.Count(delivered), logs.CountLevel(slog.LevelInfo, delivered); all != wantRecords || info != wantRecords {
+				t.Errorf("Load(env=%q, file set=%v) logged %d %q records, %d at INFO, want exactly %d at INFO (logs %v)",
+					tc.env, tc.file != "", all, delivered, info, wantRecords, logs.Messages())
 			}
 			want := 0
 			if tc.wantConflict {
@@ -520,18 +539,27 @@ func TestLoad_refusedInputPasswordFileNeverFallsBack(t *testing.T) {
 		{"supplementary invisible-only file", "\U000E01F0", errEmptyInputPassword},
 		{"unencodable file", "pw-\U0001F600", errUnencodablePassword},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			isolateFormatConfig(t)
-			file := filepath.Join(t.TempDir(), "input-password")
-			if err := os.WriteFile(file, []byte(tc.content), 0o600); err != nil {
-				t.Fatalf("setup: write input password file: %v", err)
-			}
-			t.Setenv("INPUT_PFX_PASSWORD", "a-real-password")
-			t.Setenv("INPUT_PFX_PASSWORD_FILE", file)
+		// The output opt-out never applies to input, so each file is refused
+		// with it set too, and then with PFX_PASSWORD unset, so the output
+		// runs on the empty password.
+		for _, optout := range []string{absent, "true"} {
+			t.Run(tc.name+", PFX_ALLOW_EMPTY_PASSWORD "+optout, func(t *testing.T) {
+				isolateFormatConfig(t)
+				file := filepath.Join(t.TempDir(), "input-password")
+				if err := os.WriteFile(file, []byte(tc.content), 0o600); err != nil {
+					t.Fatalf("setup: write input password file: %v", err)
+				}
+				t.Setenv("INPUT_PFX_PASSWORD", "a-real-password")
+				t.Setenv("INPUT_PFX_PASSWORD_FILE", file)
+				setUnlessAbsent(t, "PFX_ALLOW_EMPTY_PASSWORD", optout)
+				if optout != absent {
+					unsetEnv(t, "PFX_PASSWORD")
+				}
 
-			if _, err := Load(); !errors.Is(err, tc.cause) {
-				t.Fatalf("Load(%s, INPUT_PFX_PASSWORD set) = %v, want errors.Is(..., %v)", tc.name, err, tc.cause)
-			}
-		})
+				if _, err := Load(); !errors.Is(err, tc.cause) {
+					t.Fatalf("Load(%s, INPUT_PFX_PASSWORD set) = %v, want errors.Is(..., %v)", tc.name, err, tc.cause)
+				}
+			})
+		}
 	}
 }
