@@ -4,19 +4,19 @@ go 1.27.5
 
 require (
 	github.com/cplieger/go/envx v1.1.0
-	github.com/cplieger/go/filesafe v1.2.0
-	github.com/cplieger/go/health/v2 v2.0.0
+	github.com/cplieger/go/filesafe v1.2.1
+	github.com/cplieger/go/health/v2 v2.0.1
 	github.com/cplieger/go/httpserver v1.5.0
-	github.com/cplieger/go/measure/v2 v2.1.0
-	github.com/cplieger/go/slogx v1.1.0
-	github.com/cplieger/go/textsafe v1.1.0
+	github.com/cplieger/go/measure/v2 v2.1.1
+	github.com/cplieger/go/slogx v1.1.1
+	github.com/cplieger/go/textsafe v1.1.1
 	github.com/fsnotify/fsnotify v1.10.1
 	pgregory.net/rapid v1.3.0
 	software.sslmate.com/src/go-pkcs12 v0.8.0
 )
 
 require (
-	github.com/cplieger/go/pathinside v1.1.0 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	github.com/cplieger/go/pathinside v1.1.1 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 )
