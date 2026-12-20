@@ -315,8 +315,9 @@ func main() {
 }
 
 // run is the real entrypoint: it returns the process exit code instead of
-// calling os.Exit itself, so every deferred cleanup registered below (the
-// signal-context stop, the health drain) actually runs on the failure paths too.
+// calling os.Exit itself, so every deferred cleanup registered here and in
+// runWatcher (the signal-context stop, the health drain, the ops listener)
+// actually runs on the failure paths too.
 func run() int {
 	slogx.Setup(slogx.Options{Level: config.LogLevel()})
 
@@ -330,6 +331,20 @@ func run() int {
 	// once-per-process-start startup line into one on every healthcheck.
 	config.WarnInvalidLogLevel()
 
+	// Caught before the first start-up step, so a stop during start-up ends the
+	// process through runWatcher's shutdown record instead of the signal's
+	// default action.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runWatcher(ctx)
+}
+
+// runWatcher starts the watcher under ctx, the process's stop signal, and runs
+// it until ctx ends: the configuration, the volume check, the ops listener, then
+// the watch loop. A start-up step that fails after ctx has ended is a shutdown,
+// never a refusal: the stop wins, so a fault that lands in the same instant as
+// a stop is reported at the next start.
+func runWatcher(ctx context.Context) int {
 	// Built BEFORE the first failure exit: NewStatus removes a marker an earlier
 	// run left, so a process that never validated its configuration cannot read
 	// healthy.
@@ -338,6 +353,9 @@ func run() int {
 
 	cfg, err := config.Load()
 	if err != nil {
+		if ctx.Err() != nil {
+			return shutDown(ctx)
+		}
 		slog.Error("invalid configuration", "error", logtext.Path(err.Error()))
 		return 1
 	}
@@ -372,13 +390,18 @@ func run() int {
 
 	// Verify owns the handles it opens: it proves both volumes openable, probes
 	// /output for write access through the handle it just proved, and releases both
-	// before returning.
-	if !mounts.Verify(requiredVolumes) {
+	// before returning. It returns its refusals unlogged, so a stop that landed
+	// during the check logs none of them.
+	if refusals := mounts.Verify(ctx, requiredVolumes); len(refusals) > 0 {
+		if ctx.Err() != nil {
+			return shutDown(ctx)
+		}
+		for _, r := range refusals {
+			r.Log()
+		}
 		return 1
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	opsCtx, stopOps, ready := newOpsScope(ctx)
 	drainOnShutdown(ctx, st)
 
@@ -388,6 +411,11 @@ func run() int {
 	waitOps, err := startOps(opsCtx, &cfg, reg, newHealthz(st, cfg.FallbackInterval), ready)
 	if err != nil {
 		stopOps()
+		// A stop during the bind, httpserver's busy-port retry included, ends the
+		// Listen with its interrupted error, which is a shutdown like any other.
+		if ctx.Err() != nil {
+			return shutDown(ctx)
+		}
 		slog.Error("cannot start the ops listener; refusing to start",
 			"setting", "METRICS_LISTEN_ADDR", "reason", logtext.Path(err.Error()),
 			"remediation", "set METRICS_LISTEN_ADDR to a free address such as :9468, or unset it")
@@ -423,7 +451,10 @@ func run() int {
 		MaxScanEntries: cfg.MaxScanEntries,
 	})
 
-	// No scan here: w.Run owns the first scan in both modes.
+	// No scan here: w.Run owns the first scan in both modes. A stop that landed
+	// after every start-up step passed needs no check of its own: w.Run's first
+	// step, the watch-set walk, does no work on an ended ctx and returns as a
+	// shutdown, so the start ends with no first scan.
 	w := watch.New(requiredVolumes.Input, watchCallback(scanner, reporter, st, ready),
 		watch.WithDebounce(watchDebounce),
 		watch.WithFallback(cfg.FallbackInterval),
@@ -489,8 +520,7 @@ func drainOnShutdown(ctx context.Context, st *health.Status) {
 // and is the SINGLE place the app announces that change detection is dead.
 func reportWatchExit(ctx context.Context, runErr error) int {
 	if runErr == nil {
-		slog.Info("shutting down", "reason", context.Cause(ctx))
-		return 0
+		return shutDown(ctx)
 	}
 	// Run reported that change detection ended for a reason other than
 	// shutdown: the fsnotify watch is gone and only a restart can recover it.
@@ -502,4 +532,11 @@ func reportWatchExit(ctx context.Context, runErr error) int {
 	slog.Error("watcher stopped without a shutdown signal; "+
 		"change detection is dead, exiting for a restart", attrs...)
 	return 1
+}
+
+// shutDown writes the process's one shutdown record, which names what ended ctx
+// (the signal NotifyContext received), and returns exit code 0.
+func shutDown(ctx context.Context) int {
+	slog.Info("shutting down", "reason", context.Cause(ctx))
+	return 0
 }

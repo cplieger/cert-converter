@@ -19,6 +19,18 @@ import (
 // full record (main.go appends "; refusing to start").
 const wantVolumeMissingMsg = "required volume is missing or not a directory"
 
+// verifyAndLog runs Verify on a live context and logs its refusals as main's
+// runWatcher does, so a case reads the refusal records from the log capture. It
+// reports whether Verify found both volumes usable.
+func verifyAndLog(t *testing.T, dirs Paths) bool {
+	t.Helper()
+	refusals := Verify(t.Context(), dirs)
+	for _, r := range refusals {
+		r.Log()
+	}
+	return len(refusals) == 0
+}
+
 // TestVerify pins the startup volume guard, the one decision in run()
 // that decides between a single actionable refusal and an endless
 // restart-unhealthy loop: every required mount must already exist AND be a
@@ -50,7 +62,7 @@ func TestVerify(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := capture.Default(t)
 
-			got := Verify(tc.dirs)
+			got := verifyAndLog(t, tc.dirs)
 			if got != tc.want {
 				t.Errorf("Verify(%+v) = %v, want %v", tc.dirs, got, tc.want)
 			}
@@ -97,7 +109,7 @@ func TestVerify_names_every_missing_volume(t *testing.T) {
 
 	logs := capture.Default(t)
 
-	if ready := Verify(Paths{Input: absentInput, Output: absentOutput}); ready {
+	if ready := verifyAndLog(t, Paths{Input: absentInput, Output: absentOutput}); ready {
 		t.Fatal("Verify(both absent) = true, want false")
 	}
 	const msg = wantVolumeMissingMsg
@@ -133,7 +145,7 @@ func TestVerify_refuses_a_volume_it_cannot_open(t *testing.T) {
 
 	logs := capture.Default(t)
 
-	ready := Verify(Paths{Input: existing, Output: blocked})
+	ready := verifyAndLog(t, Paths{Input: existing, Output: blocked})
 
 	if ready {
 		t.Fatalf("Verify(%q unopenable) = true, want false: starting anyway converts nothing and restart-loops on a condition a restart cannot clear", blocked)
@@ -184,7 +196,7 @@ func TestVerify_asks_only_for_read_access_on_the_input_volume(t *testing.T) {
 
 	logs := capture.Default(t)
 
-	if Verify(Paths{Input: blocked, Output: existing}) {
+	if verifyAndLog(t, Paths{Input: blocked, Output: existing}) {
 		t.Fatalf("Verify(%q unopenable) = true, want false", blocked)
 	}
 	const msg = "required volume cannot be opened by this container's user; refusing to start"
@@ -209,7 +221,7 @@ func TestVerify_runs_the_output_write_probe(t *testing.T) {
 	}, nil)
 	logs := capture.Default(t)
 
-	if !Verify(Paths{Input: dir, Output: dir}) {
+	if !verifyAndLog(t, Paths{Input: dir, Output: dir}) {
 		t.Fatalf("Verify(%q) = false, want true: no probe outcome may fail startup", dir)
 	}
 	if n := logs.CountLevel(slog.LevelWarn, wantOutputNotWritableMsg); n != 1 {
@@ -247,7 +259,7 @@ func TestWarnOutputNotWritable_reports_failed_probe(t *testing.T) {
 	}
 	logs := capture.Default(t)
 
-	warnOutputNotWritable(root)
+	warnOutputNotWritable(t.Context(), root)
 
 	const msg = wantOutputNotWritableMsg
 	if n := logs.CountLevel(slog.LevelWarn, msg); n != 1 {
@@ -315,7 +327,7 @@ func TestWarnOutputNotWritable_probes_with_the_artifact_mode(t *testing.T) {
 	}
 	t.Cleanup(func() { probeOutputWritable = prev })
 
-	warnOutputNotWritable(root)
+	warnOutputNotWritable(t.Context(), root)
 
 	if _, err := filesafe.WriteFileInRoot(t.Context(), root, "replay", []byte("x"), got...); err != nil {
 		t.Fatalf("Setup: WriteFileInRoot(replay) with the probe's options: %v", err)
@@ -489,7 +501,7 @@ func TestWarnOutputNotWritable_maps_every_probe_stage_to_its_own_warning(t *test
 			stubOutputProbe(t, tc.res, tc.probeErr)
 			logs := capture.Default(t)
 
-			warnOutputNotWritable(root)
+			warnOutputNotWritable(t.Context(), root)
 
 			if got := logs.Len(); got != tc.wantRecords {
 				t.Fatalf("warnOutputNotWritable logged %d records, want %d (logs %v)",
@@ -528,4 +540,55 @@ func attrOrMissing(logs *capture.Recorder, msgSub, key string) string {
 		return got
 	}
 	return "<absent>"
+}
+
+// TestVerify_returns_its_refusals_unlogged pins the split main's stop rule needs:
+// Verify hands an offending mount to its caller and logs nothing itself, so a stop
+// that landed during the check ends the start with no refusal record (each one
+// fires CertConverterStartupRefused). Log writes the record the caller chooses to
+// emit. Serial (no t.Parallel): it swaps slog.Default().
+func TestVerify_returns_its_refusals_unlogged(t *testing.T) {
+	absent := filepath.Join(t.TempDir(), "absent")
+	logs := capture.Default(t)
+
+	refusals := Verify(t.Context(), Paths{Input: t.TempDir(), Output: absent})
+	if len(refusals) != 1 {
+		t.Fatalf("Verify(missing output) returned %d refusals, want 1", len(refusals))
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("Verify logged %v itself, want nothing until its caller logs the refusal", logs.Messages())
+	}
+	refusals[0].Log()
+	if n := logs.CountLevel(slog.LevelError, wantVolumeMissingMsg); n != 1 {
+		t.Errorf("Refusal.Log wrote %d ERROR records matching %q, want 1 (logs %v)", n, wantVolumeMissingMsg, logs.Messages())
+	}
+	if !logs.HasAttr(wantVolumeMissingMsg, "role", "output") {
+		t.Errorf("the logged refusal does not name the output role (logs %v)", logs.Messages())
+	}
+}
+
+// probeCtxKey marks the context TestVerify_probes_on_the_callers_context gives Verify.
+type probeCtxKey struct{}
+
+// TestVerify_probes_on_the_callers_context pins that the write probe runs on the
+// context Verify is given, main's stop signal, so a stop that already landed skips
+// the probe. Serial (no t.Parallel): it swaps the probe seam and slog.Default().
+func TestVerify_probes_on_the_callers_context(t *testing.T) {
+	dir := t.TempDir()
+	prev := probeOutputWritable
+	var got context.Context
+	probeOutputWritable = func(ctx context.Context, _ *os.Root, _ string, _ ...filesafe.WriteOption) (filesafe.ProbeResult, error) {
+		got = ctx
+		return filesafe.ProbeResult{Dir: dir}, nil
+	}
+	t.Cleanup(func() { probeOutputWritable = prev })
+	_ = capture.Default(t)
+
+	ctx := context.WithValue(t.Context(), probeCtxKey{}, "the caller's context")
+	if refusals := Verify(ctx, Paths{Input: dir, Output: dir}); len(refusals) != 0 {
+		t.Fatalf("Verify(%q) returned %d refusals, want none", dir, len(refusals))
+	}
+	if got == nil || got.Value(probeCtxKey{}) != "the caller's context" {
+		t.Error("the write probe did not run on the context Verify was given")
+	}
 }
