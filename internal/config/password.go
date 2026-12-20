@@ -65,7 +65,7 @@ type resolvedPassword struct {
 // applies both startup refusals.
 func resolvePassword() (resolvedPassword, error) {
 	var blankSecret error
-	secret, source, secretErr := envx.SecretWithSource("PFX_PASSWORD")
+	secret, source, secretErr := envx.SecretWithSource(pfxPasswordKey)
 	password := secret.Reveal()
 	channel := passwordChannel(source)
 	if secretErr != nil {
@@ -112,10 +112,13 @@ func resolvePassword() (resolvedPassword, error) {
 	return resolvedPassword{
 		Value:    masked.NewSecret(password),
 		Status:   status,
-		FilePath: secretFilePath("PFX_PASSWORD", source),
+		FilePath: secretFilePath(pfxPasswordKey, source),
 		Blank:    blank,
 	}, nil
 }
+
+// pfxPasswordKey is the output bundle password's secret key.
+var pfxPasswordKey = envx.K("PFX_PASSWORD")
 
 // secretFilePath is the path KEY_FILE names when that file supplied KEY's value.
 // envx accepted the same path a moment earlier, so the check cannot fail here.

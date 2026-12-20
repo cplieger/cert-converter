@@ -121,7 +121,7 @@ type resolvedInputPassword struct {
 // the bundle MAC before parsing certificates and keys, so that secret is the
 // trust boundary around parser work the dependency cannot preflight itself.
 func resolveInputPassword() (resolvedInputPassword, error) {
-	secret, source, secretErr := envx.SecretWithSource("INPUT_PFX_PASSWORD")
+	secret, source, secretErr := envx.SecretWithSource(inputPFXPasswordKey)
 	password := secret.Reveal()
 	configured := source != envx.SecretSourceNone
 	var blankSecret error
@@ -162,9 +162,12 @@ func resolveInputPassword() (resolvedInputPassword, error) {
 	return resolvedInputPassword{
 		Value:    masked.NewSecret(password),
 		Ready:    true,
-		FilePath: secretFilePath("INPUT_PFX_PASSWORD", source),
+		FilePath: secretFilePath(inputPFXPasswordKey, source),
 	}, nil
 }
+
+// inputPFXPasswordKey is the input bundle password's secret key.
+var inputPFXPasswordKey = envx.K("INPUT_PFX_PASSWORD")
 
 // inputPasswordChannel names the variable an operator must edit to change the
 // input bundle password.
