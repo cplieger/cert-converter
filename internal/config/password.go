@@ -117,11 +117,10 @@ func resolvePassword() (resolvedPassword, error) {
 	}, nil
 }
 
-// pfxPasswordKey is the output bundle password's secret key.
 var pfxPasswordKey = envx.K("PFX_PASSWORD")
 
-// secretFilePath is the path KEY_FILE names when that file supplied KEY's value.
-// envx accepted the same path a moment earlier, so the check cannot fail here.
+// secretFilePath rereads KEY_FILE when KEY's value came from that file, and
+// answers the path it names.
 func secretFilePath(key envx.Key, source envx.SecretSource) string {
 	if source != envx.SecretSourceFile {
 		return ""

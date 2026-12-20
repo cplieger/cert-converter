@@ -166,7 +166,6 @@ func resolveInputPassword() (resolvedInputPassword, error) {
 	}, nil
 }
 
-// inputPFXPasswordKey is the input bundle password's secret key.
 var inputPFXPasswordKey = envx.K("INPUT_PFX_PASSWORD")
 
 // inputPasswordChannel names the variable an operator must edit to change the
