@@ -26,9 +26,9 @@ const (
 	roleOutput = "output"
 )
 
-// Refusal is one required volume's start refusal. Verify returns it unlogged and
-// its caller decides: a stop that landed during the check makes the start a
-// shutdown, and the refusal is never logged.
+// Refusal is the ERROR record that refuses the start for one required volume:
+// its message names the cause, and its attributes the role, the path, the error
+// and the remediation.
 type Refusal struct {
 	msg   string
 	attrs []any

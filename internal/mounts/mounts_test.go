@@ -14,9 +14,8 @@ import (
 	"github.com/cplieger/go/slogx/capture"
 )
 
-// wantVolumeMissingMsg is the ERROR substring Verify must log for a mount
-// that is absent or is not a directory. One copy, matched as a substring of the
-// full record (main.go appends "; refusing to start").
+// wantVolumeMissingMsg opens the refusal Verify returns for a mount that is
+// absent or is not a directory, matched as a substring of the logged record.
 const wantVolumeMissingMsg = "required volume is missing or not a directory"
 
 // verifyAndLog runs Verify on a live context and logs its refusals as main's
@@ -567,28 +566,26 @@ func TestVerify_returns_its_refusals_unlogged(t *testing.T) {
 	}
 }
 
-// probeCtxKey marks the context TestVerify_probes_on_the_callers_context gives Verify.
-type probeCtxKey struct{}
-
 // TestVerify_probes_on_the_callers_context pins that the write probe runs on the
 // context Verify is given, main's stop signal, so a stop that already landed skips
 // the probe. Serial (no t.Parallel): it swaps the probe seam and slog.Default().
 func TestVerify_probes_on_the_callers_context(t *testing.T) {
 	dir := t.TempDir()
 	prev := probeOutputWritable
-	var got context.Context
+	called, gotErr := false, error(nil)
 	probeOutputWritable = func(ctx context.Context, _ *os.Root, _ string, _ ...filesafe.WriteOption) (filesafe.ProbeResult, error) {
-		got = ctx
+		called, gotErr = true, ctx.Err()
 		return filesafe.ProbeResult{Dir: dir}, nil
 	}
 	t.Cleanup(func() { probeOutputWritable = prev })
 	_ = capture.Default(t)
 
-	ctx := context.WithValue(t.Context(), probeCtxKey{}, "the caller's context")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 	if refusals := Verify(ctx, Paths{Input: dir, Output: dir}); len(refusals) != 0 {
 		t.Fatalf("Verify(%q) returned %d refusals, want none", dir, len(refusals))
 	}
-	if got == nil || got.Value(probeCtxKey{}) != "the caller's context" {
-		t.Error("the write probe did not run on the context Verify was given")
+	if !called || !errors.Is(gotErr, context.Canceled) {
+		t.Errorf("the write probe ran %v and saw ctx.Err() = %v, want context.Canceled from the stopped context Verify was given", called, gotErr)
 	}
 }

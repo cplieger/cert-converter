@@ -52,10 +52,11 @@ func healthyAfterScan(r *process.ScanResult) bool {
 // scanAndSetHealth runs one scan, reports its verdict to the record and the
 // metrics, and updates the health verdict. It reports whether the scan
 // finished, a scan stopped at the entry budget included, and false when
-// shutdown interrupted it or it aborted at the scan level.
+// shutdown interrupted it or it aborted at the scan level. A scan that fails
+// once ctx has ended is a shutdown, whatever its error: the stop wins.
 func scanAndSetHealth(ctx context.Context, scanner *process.Scanner, reporter *obs.Reporter, st *health.Status, polling bool) bool {
 	result, err := scanner.Run(ctx)
-	if err != nil && process.IsShutdown(err) {
+	if err != nil && (ctx.Err() != nil || process.IsShutdown(err)) {
 		slog.Info("scan interrupted by shutdown", "reason", logtext.Path(err.Error()))
 		return false
 	}
@@ -341,9 +342,10 @@ func run() int {
 
 // runWatcher starts the watcher under ctx, the process's stop signal, and runs
 // it until ctx ends: the configuration, the volume check, the ops listener, then
-// the watch loop. A start-up step that fails after ctx has ended is a shutdown,
-// never a refusal: the stop wins, so a fault that lands in the same instant as
-// a stop is reported at the next start.
+// the watch loop. Once a start-up step returns, an ended ctx makes the start a
+// shutdown, never a refusal, whatever the step reported: the stop wins, so a
+// fault that lands in the same instant as a stop is reported at the next start
+// if it persists.
 func runWatcher(ctx context.Context) int {
 	// Built BEFORE the first failure exit: NewStatus removes a marker an earlier
 	// run left, so a process that never validated its configuration cannot read
@@ -392,10 +394,11 @@ func runWatcher(ctx context.Context) int {
 	// /output for write access through the handle it just proved, and releases both
 	// before returning. It returns its refusals unlogged, so a stop that landed
 	// during the check logs none of them.
-	if refusals := mounts.Verify(ctx, requiredVolumes); len(refusals) > 0 {
-		if ctx.Err() != nil {
-			return shutDown(ctx)
-		}
+	refusals := mounts.Verify(ctx, requiredVolumes)
+	if ctx.Err() != nil {
+		return shutDown(ctx)
+	}
+	if len(refusals) > 0 {
 		for _, r := range refusals {
 			r.Log()
 		}
@@ -411,8 +414,8 @@ func runWatcher(ctx context.Context) int {
 	waitOps, err := startOps(opsCtx, &cfg, reg, newHealthz(st, cfg.FallbackInterval), ready)
 	if err != nil {
 		stopOps()
-		// A stop during the bind, httpserver's busy-port retry included, ends the
-		// Listen with its interrupted error, which is a shutdown like any other.
+		// ctx decides, not the error: a stop during the bind, httpserver's
+		// busy-port retry included, is a shutdown whatever error the bind returned.
 		if ctx.Err() != nil {
 			return shutDown(ctx)
 		}
@@ -451,10 +454,9 @@ func runWatcher(ctx context.Context) int {
 		MaxScanEntries: cfg.MaxScanEntries,
 	})
 
-	// No scan here: w.Run owns the first scan in both modes. A stop that landed
-	// after every start-up step passed needs no check of its own: w.Run's first
-	// step, the watch-set walk, does no work on an ended ctx and returns as a
-	// shutdown, so the start ends with no first scan.
+	// No scan here: w.Run owns the first scan in both modes and admits none on an
+	// ended ctx, so a stop that lands once the ops listener is up ends as a
+	// shutdown with no first scan.
 	w := watch.New(requiredVolumes.Input, watchCallback(scanner, reporter, st, ready),
 		watch.WithDebounce(watchDebounce),
 		watch.WithFallback(cfg.FallbackInterval),
@@ -517,9 +519,10 @@ func drainOnShutdown(ctx context.Context, st *health.Status) {
 }
 
 // reportWatchExit turns the watcher's single exit into the process's exit code,
-// and is the SINGLE place the app announces that change detection is dead.
+// and is the SINGLE place the app announces that change detection is dead. An
+// exit once ctx has ended is the shutdown, whatever Run returned: the stop wins.
 func reportWatchExit(ctx context.Context, runErr error) int {
-	if runErr == nil {
+	if runErr == nil || ctx.Err() != nil {
 		return shutDown(ctx)
 	}
 	// Run reported that change detection ended for a reason other than
