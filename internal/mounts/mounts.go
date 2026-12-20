@@ -26,41 +26,56 @@ const (
 	roleOutput = "output"
 )
 
+// Refusal is the diagnostic for one unusable required volume: its message names
+// the cause, and its attributes the role, the path, the error and the
+// remediation.
+type Refusal struct {
+	msg   string
+	attrs []any
+}
+
+// Log writes the refusal at ERROR.
+func (r Refusal) Log() {
+	slog.Error(r.msg, r.attrs...)
+}
+
 // Verify checks that every required mount already exists as a directory the
-// running UID can open, and probes /output for write access through the handle it
-// just proved openable.
-func Verify(dirs Paths) bool {
-	ready := true
+// running UID can open, and probes /output for write access on ctx, through the
+// handle it just proved openable. It returns one Refusal per offending mount, and
+// none when both are usable: no probe outcome refuses.
+func Verify(ctx context.Context, dirs Paths) []Refusal {
+	var refusals []Refusal
 	// Both volumes are inspected before any refusal, so one startup attempt
 	// names every offender.
-	if root, ok := openMount(roleInput, dirs.Input); ok {
+	if root, refusal := openMount(roleInput, dirs.Input); refusal == nil {
 		closeRoot(root, roleInput)
 	} else {
-		ready = false
+		refusals = append(refusals, *refusal)
 	}
-	output, ok := openMount(roleOutput, dirs.Output)
-	if ok {
+	output, refusal := openMount(roleOutput, dirs.Output)
+	if refusal == nil {
 		// Deferred, so the refusal path below cannot leak a handle opened before the
 		// offender was found.
 		defer closeRoot(output, roleOutput)
 	} else {
-		ready = false
+		refusals = append(refusals, *refusal)
 	}
-	if !ready {
-		return false
+	if len(refusals) > 0 {
+		return refusals
 	}
 	// Against the guard's OWN handle, so the probe inspects the object the guard
 	// inspected instead of re-resolving the path; keeping the handle inside this
 	// function is what makes that the only possible arrangement.
-	warnOutputNotWritable(output)
-	return true
+	warnOutputNotWritable(ctx, output)
+	return nil
 }
 
-// openMount inspects one required volume and returns its confined handle. The
-// os.Stat decides the type BEFORE the open, and must: os.OpenRoot opens the name
-// before it fstats it, so a bind-mounted FIFO here blocks in open(2) forever
-// instead of failing ENOTDIR (TestVerify_refuses_a_fifo_at_a_required_mount_path).
-func openMount(role, path string) (*os.Root, bool) {
+// openMount inspects one required volume and returns its confined handle, or the
+// refusal that names why it cannot be used. The os.Stat decides the type BEFORE
+// the open, and must: os.OpenRoot opens the name before it fstats it, so a
+// bind-mounted FIFO here blocks in open(2) forever instead of failing ENOTDIR
+// (TestVerify_refuses_a_fifo_at_a_required_mount_path).
+func openMount(role, path string) (*os.Root, *Refusal) {
 	// One sanitized rendering, reused by the attribute and by the remediation that
 	// names the same mount: both are log text, and a mount path holding CR/LF or a bidi
 	// control must not reach either (logtext.Path).
@@ -69,7 +84,7 @@ func openMount(role, path string) (*os.Root, bool) {
 	if statErr == nil && fi.IsDir() {
 		root, openErr := openMountRoot(path)
 		if openErr == nil {
-			return root, true
+			return root, nil
 		}
 		// The access the remediation names is the access the VOLUME needs, not the
 		// access this open happened to need: an operator acts on it once, and granting
@@ -80,11 +95,11 @@ func openMount(role, path string) (*os.Root, bool) {
 		if role == roleOutput {
 			access = "read and write access"
 		}
-		slog.Error("required volume cannot be opened by this container's user; refusing to start",
+		return nil, &Refusal{msg: "required volume cannot be opened by this container's user; refusing to start", attrs: []any{
 			"role", role, "path", logPath, "error", logtext.Path(openErr.Error()),
-			"remediation", "grant the UID in the container's `user:` "+access+" to "+logPath+
-				", or set `user:` to the UID and GID that own it")
-		return nil, false
+			"remediation", "grant the UID in the container's `user:` " + access + " to " + logPath +
+				", or set `user:` to the UID and GID that own it",
+		}}
 	}
 	// The two causes take two remedies, chosen here beside the cause rather than
 	// left to the operator to infer from the error text.
@@ -98,10 +113,10 @@ func openMount(role, path string) (*os.Root, bool) {
 			" and it is not a directory (a bind-mounted file, FIFO or device): point that " +
 			"volume's source at a directory on the host"
 	}
-	slog.Error("required volume is missing or not a directory; refusing to start",
+	return nil, &Refusal{msg: "required volume is missing or not a directory; refusing to start", attrs: []any{
 		"role", role, "path", logPath, "error", logtext.Path(statErr.Error()),
-		"remediation", remediation)
-	return nil, false
+		"remediation", remediation,
+	}}
 }
 
 // closeRoot releases one confined handle. Called only on openMount's ok branch, which
@@ -127,18 +142,17 @@ const staleTempRemediation = "the unlink that would have removed it was just ref
 	"check that the UID in user: owns the output volume's host directory and that the mount is not read-only"
 
 // warnOutputNotWritable probes output write access under the running UID, through
-// the same confined handle the volume guard already proved openable.
-func warnOutputNotWritable(root *os.Root) {
-	// context.Background rather than a cancellable context: the probe checks ctx
-	// once before it creates anything, and its stages are single filesystem calls
-	// the OS does not make interruptible, so a context could not shorten a wedged
-	// mount. Startup has no context of its own until main's signal handler.
-	res, err := probeOutputWritable(context.Background(), root, ".", filesafe.WithMode(ArtifactMode))
+// the same confined handle the volume guard already proved openable. The probe
+// checks ctx, the process's stop signal, once before it creates anything; its
+// stages are single filesystem calls the OS does not make interruptible, so a stop
+// cannot shorten a wedged mount.
+func warnOutputNotWritable(ctx context.Context, root *os.Root) {
+	res, err := probeOutputWritable(ctx, root, ".", filesafe.WithMode(ArtifactMode))
 	switch {
 	case err != nil:
-		// A non-nil error means only "the probe was not attempted", which for the
-		// fixed arguments above is a programming error rather than an operator
-		// condition.
+		// A non-nil error means only "the probe was not attempted": a stop that
+		// landed first, which the caller turns into a shutdown, or, for the fixed
+		// arguments above, a programming error rather than an operator condition.
 		slog.Debug("the output write probe could not be attempted",
 			"role", roleOutput, "path", logtext.Path(root.Name()), "error", logtext.Path(err.Error()))
 	case res.OK():
