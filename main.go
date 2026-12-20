@@ -342,10 +342,10 @@ func run() int {
 
 // runWatcher starts the watcher under ctx, the process's stop signal, and runs
 // it until ctx ends: the configuration, the volume check, the ops listener, then
-// the watch loop. Once a start-up step returns, an ended ctx makes the start a
-// shutdown, never a refusal, whatever the step reported: the stop wins, so a
-// fault that lands in the same instant as a stop is reported at the next start
-// if it persists.
+// the watch loop. A failed configuration load, the volume check's result and a
+// failed bind each yield to an ended ctx once they return: the start ends as a
+// shutdown, never a refusal. The stop wins, so a fault that lands in the same
+// instant as a stop is reported at the next start if it persists.
 func runWatcher(ctx context.Context) int {
 	// Built BEFORE the first failure exit: NewStatus removes a marker an earlier
 	// run left, so a process that never validated its configuration cannot read
@@ -454,9 +454,8 @@ func runWatcher(ctx context.Context) int {
 		MaxScanEntries: cfg.MaxScanEntries,
 	})
 
-	// No scan here: w.Run owns the first scan in both modes and admits none on an
-	// ended ctx, so a stop that lands once the ops listener is up ends as a
-	// shutdown with no first scan.
+	// No scan here: w.Run owns the first scan in both modes and checks ctx before
+	// it, so a stop it sees there ends as a shutdown with no first scan.
 	w := watch.New(requiredVolumes.Input, watchCallback(scanner, reporter, st, ready),
 		watch.WithDebounce(watchDebounce),
 		watch.WithFallback(cfg.FallbackInterval),

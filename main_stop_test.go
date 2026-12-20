@@ -62,7 +62,8 @@ func assertShutdownOnly(t *testing.T, logs *capture.Recorder, code int) {
 // TestRunWatcher_aStopDuringStartUpIsAShutdown pins the stop rule at each start-up
 // check: with the stop already in, a configuration the app refuses, a missing
 // /output and checks that all pass each end as one shutdown, with no refusal
-// record and no scan.
+// record and no scan. An ALLOWED_HOSTS entry no Host can match makes the ops
+// setup warn, so a start that went past the volume check shows.
 // Serial (no t.Parallel): it uses t.Setenv and swaps slog.Default(),
 // requiredVolumes, healthMarkerPath and watchCallback.
 func TestRunWatcher_aStopDuringStartUpIsAShutdown(t *testing.T) {
@@ -78,7 +79,8 @@ func TestRunWatcher_aStopDuringStartUpIsAShutdown(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("LOG_LEVEL", "info")
-			t.Setenv("METRICS_LISTEN_ADDR", "")
+			t.Setenv("METRICS_LISTEN_ADDR", "127.0.0.1:0")
+			t.Setenv("ALLOWED_HOSTS", "http://cert-converter")
 			if tc.password != "" {
 				t.Setenv("PFX_PASSWORD", tc.password)
 			}
@@ -91,6 +93,9 @@ func TestRunWatcher_aStopDuringStartUpIsAShutdown(t *testing.T) {
 			assertShutdownOnly(t, logs, runWatcher(ctx))
 			if n := scans.Load(); n != 0 {
 				t.Errorf("the watcher started %d scans after the stop, want none", n)
+			}
+			if n := logs.Count("ALLOWED_HOSTS contains entries"); n != 0 {
+				t.Errorf("the start reached the ops setup after the stop (%d host warnings), want it ended at the volume check (logs %v)", n, logs.Messages())
 			}
 		})
 	}
@@ -172,6 +177,9 @@ func TestScanAndSetHealth_aFailureAfterTheStopIsAShutdown(t *testing.T) {
 	}
 	if n := logs.CountLevel(slog.LevelInfo, "scan interrupted by shutdown"); n != 1 {
 		t.Errorf("logged %d INFO shutdown records for the scan, want 1 (logs %v)", n, logs.Messages())
+	}
+	if n := logs.Count("scan complete"); n != 0 {
+		t.Errorf("reported the scan the stop cut short (%d scan complete records), want no report (logs %v)", n, logs.Messages())
 	}
 	if _, err := os.Stat(markerPath); err != nil {
 		t.Errorf("the health marker changed after a scan the stop cut short: %v", err)
