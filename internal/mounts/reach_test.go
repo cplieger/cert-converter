@@ -1,6 +1,7 @@
 package mounts
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -19,13 +20,20 @@ const (
 // TestVerify_refuses_a_link_at_the_output_path pins the no-follow check of
 // /output: a link there is refused even when it names a usable directory, with
 // no reach read and no probe run, while /input still follows one.
-// Serial: it swaps slog.Default().
+// Serial (no t.Parallel): it swaps the probe seam and slog.Default().
 func TestVerify_refuses_a_link_at_the_output_path(t *testing.T) {
 	target := t.TempDir()
 	link := filepath.Join(t.TempDir(), "output")
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
+	probes := 0
+	prev := probeOutputWritable
+	probeOutputWritable = func(ctx context.Context, root *os.Root, name string, opts ...filesafe.WriteOption) (filesafe.ProbeResult, error) {
+		probes++
+		return prev(ctx, root, name, opts...)
+	}
+	t.Cleanup(func() { probeOutputWritable = prev })
 	logs := capture.Default(t)
 
 	reach, refusals := Verify(t.Context(), Paths{Input: t.TempDir(), Output: link})
@@ -42,12 +50,12 @@ func TestVerify_refuses_a_link_at_the_output_path(t *testing.T) {
 	if remedy := attrOrMissing(logs, wantLinkMsg, "remediation"); !strings.Contains(remedy, "mount the directory itself at "+link) {
 		t.Errorf("remediation = %q, want it to name the mount path", remedy)
 	}
-	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
-		t.Errorf("the link's target holds %v (err %v), want nothing: a refused /output is never probed", entries, err)
+	if probes != 0 {
+		t.Errorf("the write probe ran %d times, want none: a refused /output is never probed", probes)
 	}
 
-	if _, refusals := Verify(t.Context(), Paths{Input: link, Output: t.TempDir()}); len(refusals) != 0 {
-		t.Errorf("Verify(input a link to a directory) returned %d refusals, want none: /input follows a link", len(refusals))
+	if _, refusals := Verify(t.Context(), Paths{Input: link, Output: t.TempDir()}); len(refusals) != 0 || probes != 1 {
+		t.Errorf("Verify(input a link to a directory) returned %d refusals and ran %d probes, want none and 1: /input follows a link", len(refusals), probes)
 	}
 }
 
@@ -120,8 +128,8 @@ func TestFolderReach(t *testing.T) {
 
 	wide := t.TempDir()
 	chmodTo(t, wide, 0o755)
-	if got := openedReach(t, wide); got == nil || got.Kind == 0 {
-		t.Errorf("FolderReach(0755) = %v, want a reach naming who else can list it", got)
+	if got := openedReach(t, wide); got == nil || got.Kind != filesafe.ReachDir || got.Principals == 0 {
+		t.Errorf("FolderReach(0755) = %v, want a directory reach naming who else can list it", got)
 	}
 
 	private := t.TempDir()

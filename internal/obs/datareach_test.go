@@ -26,18 +26,18 @@ func TestGrantOf(t *testing.T) {
 		want  string
 	}{
 		{nil, ""},
-		{dir(filesafe.PrincipalGroupBits), grantGroup},
-		{dir(filesafe.PrincipalOtherBits), grantOther},
-		{dir(filesafe.PrincipalGroupBits | filesafe.PrincipalOtherBits), grantOther},
-		{dir(filesafe.PrincipalNamedUser), grantACLUser},
-		{dir(filesafe.PrincipalNamedGroup), grantACLGroup},
-		{dir(filesafe.PrincipalOwningGroup), grantACLGroup},
-		{dir(filesafe.PrincipalNamedUser | filesafe.PrincipalOwningGroup), grantACLGroup},
-		{dir(filesafe.PrincipalEveryone | filesafe.PrincipalNamedGroup), grantACLEveryone},
-		{dir(filesafe.PrincipalGroupBits | filesafe.PrincipalOwningGroup), grantUnproven},
-		{dir(0), grantUnproven},
-		{dir(0x80), grantUnproven},
-		{&filesafe.Reach{Kind: filesafe.ReachUnproven, Principals: filesafe.PrincipalGroupBits}, grantUnproven},
+		{dir(filesafe.PrincipalGroupBits), "group"},
+		{dir(filesafe.PrincipalOtherBits), "other"},
+		{dir(filesafe.PrincipalGroupBits | filesafe.PrincipalOtherBits), "other"},
+		{dir(filesafe.PrincipalNamedUser), "acl_user"},
+		{dir(filesafe.PrincipalNamedGroup), "acl_group"},
+		{dir(filesafe.PrincipalOwningGroup), "acl_group"},
+		{dir(filesafe.PrincipalNamedUser | filesafe.PrincipalOwningGroup), "acl_group"},
+		{dir(filesafe.PrincipalEveryone | filesafe.PrincipalNamedGroup), "acl_everyone"},
+		{dir(filesafe.PrincipalGroupBits | filesafe.PrincipalOwningGroup), "unproven"},
+		{dir(0), "unproven"},
+		{dir(0x80), "unproven"},
+		{&filesafe.Reach{Kind: filesafe.ReachUnproven, Principals: filesafe.PrincipalGroupBits}, "unproven"},
 	} {
 		got := grantOf(tc.reach)
 		if got != tc.want {
@@ -61,8 +61,8 @@ func reachCondition(t *testing.T, r *Reporter) (health.Condition, string, bool) 
 		if err := codes.Check(c); err != nil {
 			t.Error(err)
 		}
-		if kind, _ := c.Facts.Text("path_kind"); c.ID != outputReachID || kind != outputReachKind {
-			t.Errorf("data_reach_wide has id %q and path_kind %q, want %q and %q", c.ID, kind, outputReachID, outputReachKind)
+		if kind, _ := c.Facts.Text("path_kind"); c.ID != "data_dir:output" || kind != "export" {
+			t.Errorf("data_reach_wide has id %q and path_kind %q, want data_dir:output and export", c.ID, kind)
 		}
 		grant, _ := c.Facts.Text("grant")
 		return c, grant, true
@@ -84,6 +84,7 @@ func TestDataReachWideRunsByGrant(t *testing.T) {
 	reporter := newReporter(reg, time.Hour)
 	reg.MustRegister(conditionCollector(codes, reporter.conditions))
 	group := &filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalOwningGroup}
+	namedGroup := &filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalNamedGroup}
 	other := &filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalOtherBits}
 
 	served := func(step string, want float64) {
@@ -103,13 +104,13 @@ func TestDataReachWideRunsByGrant(t *testing.T) {
 
 	served("before the seed", 0)
 	reporter.SeedOutputReach(group)
-	held("seeded", grantACLGroup, start.Truncate(time.Second))
+	held("seeded", "acl_group", start.Truncate(time.Second))
 	now = start.Add(time.Minute)
-	reporter.Report(t.Context(), &Scan{Result: process.ScanResult{OutputReach: group}})
-	held("the same grant", grantACLGroup, start.Truncate(time.Second))
+	reporter.Report(t.Context(), &Scan{Result: process.ScanResult{OutputReach: namedGroup}})
+	held("another reading of the same grant", "acl_group", start.Truncate(time.Second))
 	now = start.Add(2 * time.Minute)
 	reporter.Report(t.Context(), &Scan{Result: process.ScanResult{OutputReach: other}})
-	held("a new grant", grantOther, start.Add(2*time.Minute).Truncate(time.Second))
+	held("a new grant", "other", start.Add(2*time.Minute).Truncate(time.Second))
 	now = start.Add(3 * time.Minute)
 	reporter.Report(t.Context(), &Scan{Result: process.ScanResult{}})
 	if _, _, ok := reachCondition(t, reporter); ok {

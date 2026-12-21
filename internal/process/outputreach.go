@@ -23,11 +23,16 @@ const outputReachRemediation = "cert-converter keeps running: whether others may
 var folderReach = mounts.FolderReach
 
 // readOutputReach reads /output's reach through the scan's own handle and reports
-// it as the standing data_reach_wide condition: a WARN when it begins or its reach
-// changes, DEBUG while it holds, and the clear record once only the owner can
-// reach the folder.
+// it (reportOutputReach).
 func (s *Scanner) readOutputReach(ctx context.Context, root *os.Root) {
 	s.outputReach = folderReach(root)
+	s.reportOutputReach(ctx)
+}
+
+// reportOutputReach reports the latest reading as the standing data_reach_wide
+// condition: a WARN when it begins or its reach changes, DEBUG while it holds, and
+// the clear record once only the owner can reach the folder.
+func (s *Scanner) reportOutputReach(ctx context.Context) {
 	key := standingKey{kind: condDataReachWide}
 	if s.outputReach == nil {
 		s.standing.clear(key)
@@ -39,5 +44,5 @@ func (s *Scanner) readOutputReach(ctx context.Context, root *os.Root) {
 		level = slog.LevelWarn
 	}
 	slog.Log(ctx, level, outputReachMsg, attrCondition, condDataReachWide,
-		"dir", logtext.Path(root.Name()), "reach", reach, "remediation", outputReachRemediation)
+		"dir", logtext.Path(s.opts.OutRoot), "reach", reach, "remediation", outputReachRemediation)
 }

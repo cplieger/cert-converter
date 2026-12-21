@@ -29,8 +29,8 @@ const (
 )
 
 // Refusal is the diagnostic for one unusable required volume: its message names
-// the cause, and its attributes the role, the path, the error and the
-// remediation.
+// the cause, and its attributes the role, the path, the error when there is one
+// and the remediation.
 type Refusal struct {
 	msg   string
 	attrs []any
@@ -179,8 +179,7 @@ func folderReach(root *os.Root) (*filesafe.Reach, error) {
 	return filesafe.ReachOf(f)
 }
 
-// closeRoot releases one confined handle. Called only on openMount's ok branch, which
-// is the only one that yields a handle.
+// closeRoot releases one confined handle openMount opened.
 func closeRoot(root *os.Root, role string) {
 	if err := root.Close(); err != nil {
 		slog.Debug("failed to close a required volume's handle",

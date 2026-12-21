@@ -133,7 +133,7 @@ At the start and on each scan, cert-converter reads who besides its owner can re
 
 Create the host output folder, owned by that user, before the first start. With the default user, run `mkdir -p /path/to/converted/output && sudo chown 1000:1000 /path/to/converted/output`. If `.env` sets `PUID` and `PGID`, use those numbers. If `/output` is not writable, the startup log says so and every conversion fails.
 
-Generated files are mode `0600` and the folders cert-converter creates are `0750`, all owned by that user. The output folder must keep that mode. If inherited ACL entries widen new files there, the startup log warns, every write is refused, and the `remediation` field names the entries to remove. The app that reads them must run as the same user or as a privileged process. Group membership is not enough, because mode `0600` gives the group no read access.
+Generated files are mode `0600` and the folders cert-converter creates are `0750`, all owned by that user. New files in the output folder must keep mode `0600`: if inherited ACL entries widen them there, the startup log warns, every write is refused, and the `remediation` field names the entries to remove. The app that reads them must run as the same user or as a privileged process. Group membership is not enough, because mode `0600` gives the group no read access.
 
 [File modes](output-files.md#file-modes) says what cert-converter does about a wider mode it finds in `/output`, and about a filesystem that cannot keep `0600`.
 

@@ -276,7 +276,7 @@ func New(opts *Options) *Scanner {
 	if normalized.InputPasswordReady && normalized.InputPassword.IsZero() {
 		normalized.InputPasswordReady = false
 	}
-	return &Scanner{
+	s := &Scanner{
 		opts:         normalized,
 		observations: newObservationLog(normalized.MaxScanEntries),
 		standing:     newStanding(),
@@ -284,17 +284,25 @@ func New(opts *Options) *Scanner {
 		sources:      make(map[string]sourceFact),
 		outputReach:  normalized.OutputReach,
 	}
+	// The start check's reading is logged now, so its warning does not wait for a
+	// first scan that may be long or never open /output.
+	s.reportOutputReach(context.Background())
+	return s
 }
 
-func openScanRoots(inputPath, outputPath string) (input, output *os.Root, err error) {
-	input, err = os.OpenRoot(inputPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open input root %q: %w", inputPath, err)
-	}
+// openScanRoots opens both roots, /output first so its reach is read whenever
+// /output opens, whatever /input's state.
+func (s *Scanner) openScanRoots(ctx context.Context) (input, output *os.Root, err error) {
+	inputPath, outputPath := s.opts.CertsRoot, s.opts.OutRoot
 	output, err = os.OpenRoot(outputPath)
 	if err != nil {
-		_ = input.Close()
 		return nil, nil, fmt.Errorf("open output root %q: %w", outputPath, err)
+	}
+	s.readOutputReach(ctx, output)
+	input, err = os.OpenRoot(inputPath)
+	if err != nil {
+		_ = output.Close()
+		return nil, nil, fmt.Errorf("open input root %q: %w", inputPath, err)
 	}
 	overlaps, err := mounts.Overlap(inputPath, outputPath)
 	if err != nil {
@@ -315,7 +323,7 @@ func openScanRoots(inputPath, outputPath string) (input, output *os.Root, err er
 // error.
 func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 	s.standing.beginScan()
-	inHandle, outHandle, err := openScanRoots(s.opts.CertsRoot, s.opts.OutRoot)
+	inHandle, outHandle, err := s.openScanRoots(ctx)
 	if err != nil {
 		result := ScanResult{
 			Outcome: OutcomeAborted, CleanupDegraded: s.cleanupDegraded, Sources: s.sourceStates(), OutputReach: s.outputReach,
@@ -326,7 +334,6 @@ func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 	}
 	defer func() { _ = inHandle.Close() }()
 	defer func() { _ = outHandle.Close() }()
-	s.readOutputReach(ctx, outHandle)
 
 	cleanupFormats := s.opts.Formats
 	if s.opts.FormatsExplicit {

@@ -63,9 +63,10 @@ func TestScannerRun_reports_the_output_reach_as_a_standing_condition(t *testing.
 	}
 }
 
-// TestScannerRun_an_aborted_scan_carries_the_output_reach pins the carry: a scan
-// that could not open /output reports the last reading, the start check's
-// (Options.OutputReach) before any scan read its own, and logs nothing about it.
+// TestScannerRun_an_aborted_scan_carries_the_output_reach pins the carry: New logs
+// the start check's reading (Options.OutputReach) at once, a scan that could not
+// open /output reports the last reading and logs nothing about it, and a scan
+// that opened /output reads it even when /input will not open.
 // Serial: it swaps slog.Default() and the folderReach seam.
 func TestScannerRun_an_aborted_scan_carries_the_output_reach(t *testing.T) {
 	seeded := &filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalOwningGroup}
@@ -78,12 +79,15 @@ func TestScannerRun_an_aborted_scan_carries_the_output_reach(t *testing.T) {
 	logs := captureLogs(t)
 
 	scanner := newVerdictScanner(in, missing, Options{OutputReach: seeded})
+	if got := countRecords(logs, slog.LevelWarn, outputReachMsg, "reach", seeded.String()); got != 1 {
+		t.Errorf("New with a wide start reading logged %d WARNs naming it, want 1: the warning must not wait for a scan; log = %q", got, logs.Messages())
+	}
 	res, err := scanner.Run(t.Context())
 	if err == nil || res.Outcome != OutcomeAborted || res.OutputReach != seeded {
 		t.Fatalf("Run(output missing) = %v, outcome %v, OutputReach %v; want an aborted scan carrying the start reading %v", err, res.Outcome, res.OutputReach, seeded)
 	}
-	if got := logs.CountLevel(slog.LevelWarn, outputReachMsg); got != 0 {
-		t.Errorf("an aborted scan logged %d reach WARNs, want none: it read no reach", got)
+	if got := logs.CountLevel(slog.LevelWarn, outputReachMsg); got != 1 {
+		t.Errorf("an aborted scan logged reach WARNs (%d in total), want only the start's: it read no reach", got)
 	}
 
 	if err := os.Mkdir(missing, 0o700); err != nil {
@@ -97,6 +101,18 @@ func TestScannerRun_an_aborted_scan_carries_the_output_reach(t *testing.T) {
 	}
 	if res, _ := scanner.Run(t.Context()); res.Outcome != OutcomeAborted || res.OutputReach != read {
 		t.Errorf("a later aborted scan reports outcome %v, OutputReach %v; want aborted carrying %v", res.Outcome, res.OutputReach, read)
+	}
+
+	// /output opens while /input does not: the scan still reads /output's reach.
+	if err := os.Rename(missing+".away", missing); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(in, in+".away"); err != nil {
+		t.Fatal(err)
+	}
+	reach = seeded
+	if res, _ := scanner.Run(t.Context()); res.Outcome != OutcomeAborted || res.OutputReach != seeded {
+		t.Errorf("a scan with /input missing reports outcome %v, OutputReach %v; want aborted with the new reading %v", res.Outcome, res.OutputReach, seeded)
 	}
 }
 

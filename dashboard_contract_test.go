@@ -167,6 +167,8 @@ type dashVariable struct {
 		// Query is a data query on a QueryVariable, a string on a
 		// CustomVariable and absent on a DatasourceVariable.
 		Query json.RawMessage `json:"query"`
+		// Definition is the query as Grafana saves it beside Query.
+		Definition string `json:"definition"`
 	} `json:"spec"`
 }
 
@@ -689,6 +691,9 @@ func TestDashboardAttentionTilesMirrorEveryShippedRule(t *testing.T) {
 	gateVar := d.variables()[gate.Spec.Items[0].Spec.Variable]
 	if got, want := variableQuery(&gateVar), "query_result(count("+strings.Join(counts, " or ")+") or vector(0))"; got != want {
 		t.Errorf("the row's variable must count exactly its tiles in layout order:\n%s\nit reads\n%s", want, got)
+	}
+	if got, want := gateVar.Spec.Definition, variableQuery(&gateVar); got != want {
+		t.Errorf("the row's variable saves the definition\n%s\nbeside the query\n%s\nwant the two equal", got, want)
 	}
 	for name := range rules {
 		if !slices.Contains(mirrored, name) {

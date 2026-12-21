@@ -65,7 +65,7 @@ Load [`alerts/promql.yaml`](../alerts/promql.yaml) or [`alerts/logql.yaml`](../a
 
 Three alerts exist in one file only. `CertConverterStartupRefused` and `CertConverterChangeDetectionDead` are log rules only, because the process exits and leaves no series to read. In `alerts/promql.yaml`, `CertConverterDown` covers both. `CertConverterDown` is a metric rule only, and in `alerts/logql.yaml` `CertConverterScanStalled` covers it.
 
-Every state alert reads the last scan. It fires at the first scan that sees the problem and holds while the problem lasts. It resolves at the next scan that does not see it.
+Every state alert reads the last scan. It fires at the first scan that sees the problem and holds while the problem lasts. It resolves at the next scan that does not see it. `CertConverterOutputReachWide` in `alerts/promql.yaml` also reads the start check before the first scan ends. A scan that cannot open `/output` keeps the last reading, so only a scan that reads `/output` owner-only clears it.
 
 | Alert | Fires when | Severity |
 | --- | --- | --- |

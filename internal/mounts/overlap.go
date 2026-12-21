@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -86,11 +87,11 @@ func readMountInfo(filename string) ([]mountEntry, error) {
 func resolvePhysicalPath(filename string, entries []mountEntry) (physicalPath, error) {
 	resolved, err := filepath.EvalSymlinks(filename)
 	if err != nil {
-		return physicalPath{}, fmt.Errorf("resolve %q: %w", filename, err)
+		return physicalPath{}, fmt.Errorf("resolve %q: %w", filename, pathCause(err))
 	}
 	resolved, err = filepath.Abs(resolved)
 	if err != nil {
-		return physicalPath{}, fmt.Errorf("make %q absolute: %w", resolved, err)
+		return physicalPath{}, fmt.Errorf("make the resolved %q absolute: %w", filename, pathCause(err))
 	}
 	var best *mountEntry
 	for i := range entries {
@@ -107,9 +108,19 @@ func resolvePhysicalPath(filename string, entries []mountEntry) (physicalPath, e
 	}
 	rel, err := filepath.Rel(filepath.FromSlash(best.mountPoint), resolved)
 	if err != nil {
-		return physicalPath{}, fmt.Errorf("resolve %q inside mount %q: %w", filename, best.mountPoint, err)
+		return physicalPath{}, fmt.Errorf("resolve %q inside its mount: %w", filename, err)
 	}
 	return physicalPath{device: best.device, root: path.Clean(path.Join(best.root, filepath.ToSlash(rel)))}, nil
+}
+
+// pathCause is err without the path an *fs.PathError names: resolving a link can
+// fail on a path inside its target, which is no path the caller passed
+// (security.md). errors.Is still matches the cause.
+func pathCause(err error) error {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		return fmt.Errorf("%s: %w", pe.Op, pe.Err)
+	}
+	return err
 }
 
 func decodeMountField(field string) string {
