@@ -31,6 +31,10 @@ import (
 // whose /input walk did not finish also reports the other per-path counts and
 // the reap and layout flags at least as the previous scan did.
 type ScanResult struct {
+	// OutputReach is who besides its owner can reach the /output folder, as
+	// mounts.FolderReach read it on this scan's own handle: nil when only its
+	// owner can. A scan that could not open /output carries the last reading.
+	OutputReach *filesafe.Reach
 	// Sources is every source the scanner knows after this scan, sorted by Path,
 	// each with the outcome of the latest scan that reached it; the slice is not
 	// written after Run returns.
@@ -190,6 +194,9 @@ const scanBudgetMsg = scanbudget.InputTreeTooLarge + "; stopping this scan witho
 // chooses once at startup: confined roots, input and output passwords, output
 // formats and layout, and the PKCS#12 encoder profile.
 type Options struct {
+	// OutputReach is /output's reach as the start check read it (mounts.Verify):
+	// what a scan that cannot open /output reports until one does.
+	OutputReach *filesafe.Reach
 	// SecretFiles are the password files under /input, which no walk reads or
 	// names.
 	SecretFiles   layout.SecretFiles
@@ -232,6 +239,9 @@ type Scanner struct {
 	lastSweep    time.Time
 	observations *observationLog
 	standing     *standing
+	// outputReach is /output's latest reach reading: the start check's until a
+	// scan opens /output (readOutputReach).
+	outputReach *filesafe.Reach
 	// claims is the flat ownership record: every flat output stem's claimants as
 	// the last scan that ran the claim ledger left them (claimLedger), and its
 	// owner. claimsPersisted is its last stored encoding.
@@ -272,6 +282,7 @@ func New(opts *Options) *Scanner {
 		standing:     newStanding(),
 		claims:       make(map[string]stemClaim),
 		sources:      make(map[string]sourceFact),
+		outputReach:  normalized.OutputReach,
 	}
 }
 
@@ -306,13 +317,16 @@ func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 	s.standing.beginScan()
 	inHandle, outHandle, err := openScanRoots(s.opts.CertsRoot, s.opts.OutRoot)
 	if err != nil {
-		result := ScanResult{Outcome: OutcomeAborted, CleanupDegraded: s.cleanupDegraded, Sources: s.sourceStates()}
+		result := ScanResult{
+			Outcome: OutcomeAborted, CleanupDegraded: s.cleanupDegraded, Sources: s.sourceStates(), OutputReach: s.outputReach,
+		}
 		result.carryUnproven(&s.lastReported, false)
 		s.lastReported = result
 		return result, err
 	}
 	defer func() { _ = inHandle.Close() }()
 	defer func() { _ = outHandle.Close() }()
+	s.readOutputReach(ctx, outHandle)
 
 	cleanupFormats := s.opts.Formats
 	if s.opts.FormatsExplicit {
@@ -436,6 +450,7 @@ func (s *Scanner) reportVerdict(result *ScanResult, out *store, sw *scanWalk, wa
 	result.PreviousLayoutRetained = out.otherLayoutKept
 	result.UnmatchedOutputs = out.unmatched
 	result.CleanupDegraded = s.cleanupDegraded
+	result.OutputReach = s.outputReach
 	enumerated := walkErr == nil
 	wholeTree := sw.readWholeTree(result, walkErr)
 	if wholeTree {

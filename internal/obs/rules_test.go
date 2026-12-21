@@ -14,6 +14,7 @@ import (
 
 	"github.com/cplieger/cert-converter/internal/process"
 	"github.com/cplieger/go/apptest/alertrules"
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx"
 )
@@ -146,6 +147,9 @@ var badScans = map[string]Scan{
 	"cleanup_degraded":         {Result: process.ScanResult{Total: 1, CleanupDegraded: true}},
 	"orphan_removal_disabled":  {Result: process.ScanResult{Total: 1, OrphanRemovalDisabled: true}},
 	"previous_layout_retained": {Result: process.ScanResult{Total: 1, PreviousLayoutRetained: true}},
+	"data_reach_wide": {Result: process.ScanResult{
+		Total: 1, Converted: 1, OutputReach: &filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalOwningGroup},
+	}},
 }
 
 type timedRecord struct {

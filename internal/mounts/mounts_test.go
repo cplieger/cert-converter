@@ -23,7 +23,7 @@ const wantVolumeMissingMsg = "required volume is missing or not a directory"
 // reports whether Verify found both volumes usable.
 func verifyAndLog(t *testing.T, dirs Paths) bool {
 	t.Helper()
-	refusals := Verify(t.Context(), dirs)
+	_, refusals := Verify(t.Context(), dirs)
 	for _, r := range refusals {
 		r.Log()
 	}
@@ -550,7 +550,10 @@ func TestVerify_returns_its_refusals_unlogged(t *testing.T) {
 	absent := filepath.Join(t.TempDir(), "absent")
 	logs := capture.Default(t)
 
-	refusals := Verify(t.Context(), Paths{Input: t.TempDir(), Output: absent})
+	reach, refusals := Verify(t.Context(), Paths{Input: t.TempDir(), Output: absent})
+	if reach != nil {
+		t.Errorf("Verify(missing output) returned the reach %v, want nil beside a refusal", reach)
+	}
 	if len(refusals) != 1 {
 		t.Fatalf("Verify(missing output) returned %d refusals, want 1", len(refusals))
 	}
@@ -582,7 +585,7 @@ func TestVerify_probes_on_the_callers_context(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if refusals := Verify(ctx, Paths{Input: dir, Output: dir}); len(refusals) != 0 {
+	if _, refusals := Verify(ctx, Paths{Input: dir, Output: dir}); len(refusals) != 0 {
 		t.Fatalf("Verify(%q) returned %d refusals, want none", dir, len(refusals))
 	}
 	if !called || !errors.Is(gotErr, context.Canceled) {

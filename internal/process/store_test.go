@@ -394,19 +394,25 @@ func TestStoreInspect_reports_a_lax_output_directory(t *testing.T) {
 		{name: "a world-writable directory is reported and left alone", mode: 0o777, wantWarn: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			// Chmod explicitly: what t.TempDir creates depends on the host (an inherited
+			// A folder below the /output root: the root itself is judged by its reach
+			// (readOutputReach), not by its mode.
+			root := t.TempDir()
+			dir := filepath.Join(root, "site")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatalf("setup: Mkdir: %v", err)
+			}
+			// Chmod explicitly: what Mkdir creates depends on the host (an inherited
 			// ACL widens it), so the fixture cannot inherit tc.mode.
 			if err := os.Chmod(dir, tc.mode); err != nil {
 				t.Fatalf("setup: Chmod(dir): %v", err)
 			}
-			s := newOutputStore(t, dir)
+			s := newOutputStore(t, root)
 			logs := captureLogs(t)
 
 			// No bundle is planted: the check is asked before the bundle's own lstat, so
 			// the absent-bundle arm must carry it too — a lax directory is lax whether or
 			// not a prior bundle sits in it. want is never dereferenced on that arm.
-			current, err := inspectCurrent(t.Context(), s, "out.pfx", convert.Analysis{}, convert.EncNameModern2023, "pw")
+			current, err := inspectCurrent(t.Context(), s, "site/out.pfx", convert.Analysis{}, convert.EncNameModern2023, "pw")
 			if err != nil || current {
 				t.Fatalf("inspect(no prior bundle) = %v, %v, want false, nil: a directory mode may never"+
 					" fail the pair, whatever its permissions", current, err)
@@ -446,24 +452,23 @@ func TestStoreInspect_reports_a_lax_output_directory(t *testing.T) {
 
 	t.Run("one record per directory per scan, not one per bundle", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.Mkdir(filepath.Join(dir, "nested"), 0o755); err != nil {
-			t.Fatalf("setup: Mkdir: %v", err)
-		}
 		// Both directories are chmod-ed explicitly: what the host creates depends on it
 		// (an inherited default ACL widens a fresh directory).
-		if err := os.Chmod(filepath.Join(dir, "nested"), 0o755); err != nil {
-			t.Fatalf("setup: Chmod(nested): %v", err)
-		}
-		if err := os.Chmod(dir, 0o755); err != nil {
-			t.Fatalf("setup: Chmod(dir): %v", err)
+		for _, sub := range []string{"site", "nested"} {
+			if err := os.Mkdir(filepath.Join(dir, sub), 0o755); err != nil {
+				t.Fatalf("setup: Mkdir: %v", err)
+			}
+			if err := os.Chmod(filepath.Join(dir, sub), 0o755); err != nil {
+				t.Fatalf("setup: Chmod(%s): %v", sub, err)
+			}
 		}
 		s := newOutputStore(t, dir)
 		logs := captureLogs(t)
 
-		// Three bundles in the flat root plus one in a nested directory: the flat ones
-		// share a directory and must report once between them, while the nested one is a
-		// different directory and reports on its own.
-		for _, rel := range []string{"a.pfx", "b.pfx", "c.pfx", "nested/d.pfx"} {
+		// Three bundles in one folder plus one in another: the first three share a
+		// directory and must report once between them, while the other is a different
+		// directory and reports on its own.
+		for _, rel := range []string{"site/a.pfx", "site/b.pfx", "site/c.pfx", "nested/d.pfx"} {
 			if _, err := inspectCurrent(t.Context(), s, rel, convert.Analysis{}, convert.EncNameModern2023, "pw"); err != nil {
 				t.Fatalf("inspect(%s) = error %v, want nil", rel, err)
 			}

@@ -140,6 +140,20 @@ groups:
             private key, cannot be removed and will accumulate. Health is
             unaffected. Check /output ownership and permissions for the UID in
             `user:`.
+      - alert: CertConverterOutputReachWide
+        expr: cert_converter_condition{code="data_reach_wide"} == 1
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The cert-converter /output folder is not owner-only"
+          description: >
+            An account other than the folder's owner can reach /output, where
+            every converted private key is written, or who can reach it could
+            not be shown. Health is unaffected and conversions go on. If that
+            access is intended, this is expected. Otherwise remove the extra
+            grant on the host folder. The `the /output folder is not shown
+            owner-only` record names the reach.
       - alert: CertConverterOrphanRemovalDisabled
         expr: cert_converter_condition{code="orphan_removal_disabled"} == 1
         for: 0m

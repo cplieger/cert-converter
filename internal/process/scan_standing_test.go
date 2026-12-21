@@ -588,25 +588,32 @@ func chmodOrSkip(t *testing.T, path string, mode os.FileMode) {
 }
 
 // TestScannerRun_logs_a_standing_permissive_output_dir_when_it_changes pins the
-// directory WARN's lifecycle: once when the mode is found, again when the mode
-// changes or the process restarts, and one clear record when the mode is tightened.
+// directory WARN's lifecycle on a folder below the /output root: once when the
+// mode is found, again when the mode changes or the process restarts, and one
+// clear record when the mode is tightened.
 // Serial: it swaps slog.Default().
 func TestScannerRun_logs_a_standing_permissive_output_dir_when_it_changes(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
-	writeSelfSignedPair(t, in, "live")
-	chmodOrSkip(t, out, 0o770)
+	site := filepath.Join(in, "site")
+	if err := os.Mkdir(site, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeSelfSignedPair(t, site, "cert")
 	logs := captureLogs(t)
 	scanner := newVerdictScanner(in, out, Options{})
+	runScans(t, scanner, 1)
+	outSite := filepath.Join(out, "site")
+	chmodOrSkip(t, outSite, 0o770)
 
 	runScans(t, scanner, 3)
 	if got := logs.CountLevel(slog.LevelWarn, permissiveDirLine); got != 1 {
 		t.Errorf("three scans over one permissive directory logged %d WARNs, want 1; log = %q", got, logs.Messages())
 	}
-	if !logs.HasAttr(permissiveDirLine, "condition", "permissive_output_dir") || !logs.HasAttr(permissiveDirLine, "path", ".") {
-		t.Errorf("the WARN does not carry condition=permissive_output_dir and path=.; log = %q", logs.Messages())
+	if !logs.HasAttr(permissiveDirLine, "condition", "permissive_output_dir") || !logs.HasAttr(permissiveDirLine, "path", "site") {
+		t.Errorf("the WARN does not carry condition=permissive_output_dir and path=site; log = %q", logs.Messages())
 	}
 
-	chmodOrSkip(t, out, 0o777)
+	chmodOrSkip(t, outSite, 0o777)
 	runScans(t, scanner, 2)
 	if got := logs.CountLevel(slog.LevelWarn, permissiveDirLine); got != 2 {
 		t.Errorf("a mode change logged %d WARNs in total, want 2", got)
@@ -621,9 +628,9 @@ func TestScannerRun_logs_a_standing_permissive_output_dir_when_it_changes(t *tes
 		t.Errorf("a restart over the same mode logged %d WARNs in total, want 3: the new process reports it once", got)
 	}
 
-	chmodOrSkip(t, out, 0o750)
+	chmodOrSkip(t, outSite, 0o750)
 	runScans(t, restarted, 1)
-	if !logs.HasAttr(standingClearedMsg, "condition", "permissive_output_dir") || !logs.HasAttr(standingClearedMsg, "path", ".") {
+	if !logs.HasAttr(standingClearedMsg, "condition", "permissive_output_dir") || !logs.HasAttr(standingClearedMsg, "path", "site") {
 		t.Errorf("tightening the directory logged no clear record; log = %q", logs.Messages())
 	}
 	if got := logs.CountLevel(slog.LevelWarn, permissiveDirLine); got != 3 {

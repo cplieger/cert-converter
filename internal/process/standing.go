@@ -36,6 +36,7 @@ const (
 	condClaimsRebuilt      = "claims_rebuilt"
 	condClaimsUnreadable   = "claims_unreadable"
 	condClaimsUnwritable   = "claims_unwritable"
+	condDataReachWide      = "data_reach_wide"
 )
 
 // standingClearedMsg ends a standing condition, with how long it held.

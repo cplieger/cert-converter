@@ -846,7 +846,8 @@ var outputsMatchSpec = map[string]outputsMatchReason{
 // reads a reason other than its spec, at another rank, tests a count or a flag
 // the wrong way, shows another text or colour for it, or misses an outcome or
 // condition a shipped rule alerts on, except cleanup_degraded, whose leftover
-// temporary files leave every output matching its input.
+// temporary files leave every output matching its input, and data_reach_wide,
+// which says who can reach /output, not whether its files are current.
 func TestDashboardOutputsMatchNamesEveryReason(t *testing.T) {
 	d := loadDashboard(t)
 	p := panelTitled(t, &d, "Outputs match inputs")
@@ -895,7 +896,7 @@ func TestDashboardOutputsMatchNamesEveryReason(t *testing.T) {
 			t.Errorf("value %s is %+v, want %+v", value, got[value], outputsMatchSpec[value])
 		}
 	}
-	read := map[string]bool{"cleanup_degraded": true}
+	read := map[string]bool{"cleanup_degraded": true, "data_reach_wide": true}
 	for _, r := range outputsMatchSpec {
 		_, values, _ := strings.Cut(r.matcher, `"`)
 		for v := range strings.SplitSeq(strings.TrimSuffix(values, `"`), "|") {

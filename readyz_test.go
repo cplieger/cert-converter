@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -235,7 +236,9 @@ func TestStartOps_serves_readyz(t *testing.T) {
 // readiness the ops listener serves is the one the watcher's scans set. A real
 // start runs in a child process whose first scan is held at a barrier: /readyz
 // answers 503 while it is held and 200 once it is released and has ended, and
-// SIGTERM then stops the child with exit code 0.
+// SIGTERM then stops the child with exit code 0. While the scan is held, the
+// metrics page already serves the start check's reading of a /output others can
+// list.
 func TestRun_serves_readyz_once_the_watcher_scanned(t *testing.T) {
 	if os.Getenv(readyzChildEnv) != "" {
 		runReadyzChild(t)
@@ -259,10 +262,14 @@ func TestRun_serves_readyz_once_the_watcher_scanned(t *testing.T) {
 		b, _ := os.ReadFile(output.Name())
 		return string(b)
 	}
+	out := t.TempDir()
+	if err := os.Chmod(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
 	cmd.Env = append(os.Environ(), readyzChildEnv+"=1",
 		"LOG_LEVEL=info", "METRICS_LISTEN_ADDR="+addr,
-		readyzChildInput+"="+cleanInput(t), readyzChildOutput+"="+t.TempDir(),
+		readyzChildInput+"="+cleanInput(t), readyzChildOutput+"="+out,
 		readyzChildMarker+"="+filepath.Join(t.TempDir(), "cert-converter.healthy"))
 	cmd.ExtraFiles = []*os.File{statusW}
 	cmd.Stdout, cmd.Stderr = output, output
@@ -312,6 +319,10 @@ func TestRun_serves_readyz_once_the_watcher_scanned(t *testing.T) {
 	if got := readyz(); got != http.StatusServiceUnavailable {
 		t.Errorf("GET /readyz while the first scan of a real start is held = %d, want 503", got)
 	}
+	const reachSeries = `cert_converter_condition{code="data_reach_wide",id="data_dir:output"} 1` + "\n"
+	if page := metricsPage(t, client, addr); !strings.Contains(page, reachSeries) {
+		t.Errorf("GET /metrics while the first scan is held lacks %q, the start check's reading of a 0755 /output:\n%s", reachSeries, page)
+	}
 	if _, err := release.Write([]byte{1}); err != nil {
 		t.Fatal(err)
 	}
@@ -338,6 +349,21 @@ func TestRun_serves_readyz_once_the_watcher_scanned(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Errorf("child still running 10s after SIGTERM")
 	}
+}
+
+// metricsPage is the body of GET /metrics at addr.
+func metricsPage(t *testing.T, client *http.Client, addr string) string {
+	t.Helper()
+	resp, err := client.Get("http://" + addr + "/metrics")
+	if err != nil {
+		t.Fatalf("GET /metrics: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /metrics = %d, %v", resp.StatusCode, err)
+	}
+	return string(body)
 }
 
 // The child's environment and its status line.

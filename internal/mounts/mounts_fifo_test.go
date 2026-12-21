@@ -25,7 +25,10 @@ func TestVerify_refuses_a_fifo_at_a_required_mount_path(t *testing.T) {
 
 	output := t.TempDir()
 	done := make(chan bool, 1)
-	go func() { done <- len(Verify(context.Background(), Paths{Input: fifo, Output: output})) == 0 }()
+	go func() {
+		_, refusals := Verify(context.Background(), Paths{Input: fifo, Output: output})
+		done <- len(refusals) == 0
+	}()
 	select {
 	case ready := <-done:
 		if ready {

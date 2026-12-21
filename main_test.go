@@ -227,11 +227,11 @@ func TestScanAndSetHealth_clean_scan_emits_no_unreadable_warning(t *testing.T) {
 	marker, markerPath := newTestMarker(t)
 
 	inDir, outDir := t.TempDir(), t.TempDir()
-	// The output directory's own mode is fixture noise here, but the scan reports a
-	// /output directory more permissive than 0750, and what t.TempDir creates depends
-	// on the host (an inherited ACL widens it). Pinned so the "quiet at warn level"
-	// assertion below observes the scan's own conclusions only.
-	if err := os.Chmod(outDir, 0o750); err != nil {
+	// The output directory's own mode is fixture noise here, but the scan warns when
+	// anyone besides its owner can reach /output, and what t.TempDir creates depends
+	// on the host (an inherited ACL widens it). Pinned owner-only so the "quiet at
+	// warn level" assertion below observes the scan's own conclusions only.
+	if err := os.Chmod(outDir, 0o700); err != nil {
 		t.Fatalf("setup: Chmod(outDir): %v", err)
 	}
 	certPEM, keyPEM := testcerts.GenerateSelfSignedCert(t, "clean", "ecdsa")
@@ -855,16 +855,50 @@ func TestRun_unreadable_secret_file_refusal_omits_the_path(t *testing.T) {
 // returns its exit code, stderr and the absent path.
 func runWithMissingOutputVolume(t *testing.T) (code int, out, absentOutput string) {
 	t.Helper()
+	absentOutput = filepath.Join(t.TempDir(), "absent-output")
+	code, out = runWithOutputVolume(t, absentOutput)
+	return code, out, absentOutput
+}
+
+// linkedOutputVolumeOutput is run's stderr with /output a link to a usable directory.
+func linkedOutputVolumeOutput(t *testing.T) string {
+	t.Helper()
+	link := filepath.Join(t.TempDir(), "output")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	_, out := runWithOutputVolume(t, link)
+	return out
+}
+
+// TestRun_refuses_to_start_when_the_output_volume_is_a_link pins that run acts
+// on the link refusal: exit 1 before any scan, naming the path.
+// Serial (no t.Parallel): it swaps os.Args, os.Stderr, slog.Default() and the
+// requiredVolumes seam, and uses t.Setenv.
+func TestRun_refuses_to_start_when_the_output_volume_is_a_link(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "output")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	code, out := runWithOutputVolume(t, link)
+	if code != 1 || !strings.Contains(out, "required volume is a symbolic link; refusing to start") || !strings.Contains(out, link) {
+		t.Errorf("run() with /output a link = %d, want 1 with the link refusal naming %q; stderr %q", code, link, out)
+	}
+}
+
+// runWithOutputVolume runs run() with output as the /output mount and a usable
+// /input, and returns its exit code and stderr.
+func runWithOutputVolume(t *testing.T, output string) (code int, out string) {
+	t.Helper()
 	t.Setenv("LOG_LEVEL", "info")
 	t.Setenv("PFX_PASSWORD", "test-password")
 
-	absentOutput = filepath.Join(t.TempDir(), "absent-output")
 	capture.SwapDefault(t, slog.New(slog.DiscardHandler))
 	prevArgs, prevVolumes := os.Args, requiredVolumes
 	os.Args = []string{"cert-watcher", watchSubcommand}
 	requiredVolumes = mounts.Paths{
 		Input:  t.TempDir(),
-		Output: absentOutput,
+		Output: output,
 	}
 	t.Cleanup(func() {
 		os.Args = prevArgs
@@ -880,11 +914,11 @@ func runWithMissingOutputVolume(t *testing.T) (code int, out, absentOutput strin
 		select {
 		case code = <-returned:
 		case <-time.After(10 * time.Second):
-			t.Error("run() did not return with a missing output mount: it started the watcher instead of refusing")
+			t.Error("run() did not return with an unusable output mount: it started the watcher instead of refusing")
 		}
 	})
 
-	return code, out, absentOutput
+	return code, out
 }
 
 // missingVolumeOutput is runWithMissingOutputVolume's stderr.

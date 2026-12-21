@@ -1,12 +1,14 @@
 // Package mounts verifies the container's required volumes at startup -- each one
-// exists as a directory the running UID can open -- and probes the output volume
-// for write access, before any scan runs.
+// exists as a directory the running UID can open, /output as the directory itself
+// rather than a link to one -- reads who besides its owner can reach the output
+// volume, and probes it for write access, before any scan runs.
 package mounts
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -40,10 +42,12 @@ func (r Refusal) Log() {
 }
 
 // Verify checks that every required mount already exists as a directory the
-// running UID can open, and probes /output for write access on ctx, through the
-// handle it just proved openable. It returns one Refusal per offending mount, and
-// none when both are usable: no probe outcome refuses.
-func Verify(ctx context.Context, dirs Paths) []Refusal {
+// running UID can open, /output as the directory itself rather than a link to
+// one, and probes /output for write access on ctx, through the handle it just
+// proved openable. It returns /output's reach as FolderReach reads it from that
+// handle, and one Refusal per offending mount, with a nil reach, when either is
+// unusable: neither the reach nor a probe outcome refuses.
+func Verify(ctx context.Context, dirs Paths) (*filesafe.Reach, []Refusal) {
 	var refusals []Refusal
 	// Both volumes are inspected before any refusal, so one startup attempt
 	// names every offender.
@@ -61,18 +65,19 @@ func Verify(ctx context.Context, dirs Paths) []Refusal {
 		refusals = append(refusals, *refusal)
 	}
 	if len(refusals) > 0 {
-		return refusals
+		return nil, refusals
 	}
-	// Against the guard's OWN handle, so the probe inspects the object the guard
-	// inspected instead of re-resolving the path; keeping the handle inside this
-	// function is what makes that the only possible arrangement.
+	// Against the guard's OWN handle, so the reach and the probe inspect the object
+	// the guard inspected instead of re-resolving the path; keeping the handle
+	// inside this function is what makes that the only possible arrangement.
+	reach := FolderReach(output)
 	warnOutputNotWritable(ctx, output)
-	return nil
+	return reach, nil
 }
 
 // openMount inspects one required volume and returns its confined handle, or the
-// refusal that names why it cannot be used. The os.Stat decides the type BEFORE
-// the open, and must: os.OpenRoot opens the name before it fstats it, so a
+// refusal that names why it cannot be used. The stat decides the type BEFORE the
+// open, and must: os.OpenRoot opens the name before it fstats it, so a
 // bind-mounted FIFO here blocks in open(2) forever instead of failing ENOTDIR
 // (TestVerify_refuses_a_fifo_at_a_required_mount_path).
 func openMount(role, path string) (*os.Root, *Refusal) {
@@ -80,10 +85,26 @@ func openMount(role, path string) (*os.Root, *Refusal) {
 	// names the same mount: both are log text, and a mount path holding CR/LF or a bidi
 	// control must not reach either (logtext.Path).
 	logPath := logtext.Path(path)
-	fi, statErr := os.Stat(path)
+	// /output is judged without following a link at its path: where the app's
+	// writes land must not be redirectable (docs/configuration.md "Volumes and
+	// file permissions"). /input is the operator's read-only source, and a link
+	// there is followed.
+	stat := os.Stat
+	if role == roleOutput {
+		stat = os.Lstat
+	}
+	fi, statErr := stat(path)
+	if statErr == nil && fi.Mode()&fs.ModeSymlink != 0 {
+		return nil, newRefusal("required volume is a symbolic link; refusing to start", role, logPath, nil,
+			"mount the directory itself at "+logPath+" instead of a link to it")
+	}
 	if statErr == nil && fi.IsDir() {
 		root, openErr := openMountRoot(path)
 		if openErr == nil {
+			if refusal := sameDirectory(role, logPath, root, fi); refusal != nil {
+				closeRoot(root, role)
+				return nil, refusal
+			}
 			return root, nil
 		}
 		// The access the remediation names is the access the VOLUME needs, not the
@@ -95,17 +116,14 @@ func openMount(role, path string) (*os.Root, *Refusal) {
 		if role == roleOutput {
 			access = "read and write access"
 		}
-		return nil, &Refusal{msg: "required volume cannot be opened by this container's user; refusing to start", attrs: []any{
-			"role", role, "path", logPath, "error", logtext.Path(openErr.Error()),
-			"remediation", "grant the UID in the container's `user:` " + access + " to " + logPath +
-				", or set `user:` to the UID and GID that own it",
-		}}
+		return nil, newRefusal("required volume cannot be opened by this container's user; refusing to start", role, logPath, openErr,
+			"grant the UID in the container's `user:` "+access+" to "+logPath+", or set `user:` to the UID and GID that own it")
 	}
 	// The two causes take two remedies, chosen here beside the cause rather than
 	// left to the operator to infer from the error text.
 	remediation := "mount " + logPath + " into the container before starting it"
 	if statErr == nil {
-		// os.Stat succeeded, so the path exists as a file, FIFO or device: the volume
+		// The stat succeeded, so the path exists as a file, FIFO or device: the volume
 		// IS mounted and its SOURCE is the wrong kind of object, so repeating the
 		// missing-mount advice tells the operator to do what they already did.
 		statErr = errors.New("path exists but is not a directory")
@@ -113,10 +131,52 @@ func openMount(role, path string) (*os.Root, *Refusal) {
 			" and it is not a directory (a bind-mounted file, FIFO or device): point that " +
 			"volume's source at a directory on the host"
 	}
-	return nil, &Refusal{msg: "required volume is missing or not a directory; refusing to start", attrs: []any{
-		"role", role, "path", logPath, "error", logtext.Path(statErr.Error()),
-		"remediation", remediation,
-	}}
+	return nil, newRefusal("required volume is missing or not a directory; refusing to start", role, logPath, statErr, remediation)
+}
+
+// newRefusal is the refusal msg for the volume role mounted at logPath, with its
+// cause when there is one and the remediation.
+func newRefusal(msg, role, logPath string, cause error, remediation string) *Refusal {
+	attrs := []any{"role", role, "path", logPath}
+	if cause != nil {
+		attrs = append(attrs, "error", logtext.Path(cause.Error()))
+	}
+	return &Refusal{msg: msg, attrs: append(attrs, "remediation", remediation)}
+}
+
+// sameDirectory refuses a handle on another object than the directory the stat
+// judged: os.OpenRoot resolves the path again, so a mount path replaced between
+// the two is refused rather than trusted.
+func sameDirectory(role, logPath string, root *os.Root, judged os.FileInfo) *Refusal {
+	opened, err := root.Stat(".")
+	if err == nil && os.SameFile(opened, judged) {
+		return nil
+	}
+	return newRefusal("required volume changed while it was checked; refusing to start", role, logPath, err,
+		"start the container again; if this repeats, find what replaces "+logPath+" inside the container")
+}
+
+// FolderReach is who besides its owner can reach the directory root is open on,
+// as filesafe.ReachOf reads it through a handle on root's own directory: nil when
+// only its owner can. A handle it cannot open or read gives a ReachUnproven, with
+// the cause logged at DEBUG, since who can reach the folder was then not shown.
+func FolderReach(root *os.Root) *filesafe.Reach {
+	reach, err := folderReach(root)
+	if err != nil {
+		slog.Debug("the folder's reach could not be read",
+			"path", logtext.Path(root.Name()), "error", logtext.Path(err.Error()))
+		return &filesafe.Reach{Kind: filesafe.ReachUnproven}
+	}
+	return reach
+}
+
+func folderReach(root *os.Root) (*filesafe.Reach, error) {
+	f, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return filesafe.ReachOf(f)
 }
 
 // closeRoot releases one confined handle. Called only on openMount's ok branch, which
