@@ -1226,10 +1226,10 @@ func concatPEM(blobs ...[]byte) []byte {
 
 // TestContentFromCurrency_maps_every_outcome pins the content fact and the log
 // level of each convert.Currency verdict. A profile, content, decode or foreign
-// mismatch is verified stale; a budget preflight refusal is unverified, since it
-// read nothing of the bytes. A decode the stop interrupted is neither: it returns
-// the cancellation, so the pair is not rewritten on the way out. Each arm repeats
-// under a cancelled context. Serial: it swaps slog.Default().
+// mismatch is verified stale; a budget preflight refusal is unverified, since no
+// content comparison ran. A decode the stop interrupted is neither: it returns
+// the cancellation, so the pair is not rewritten on the way out. Selected arms
+// repeat under a cancelled context. Serial: it swaps slog.Default().
 func TestContentFromCurrency_maps_every_outcome(t *testing.T) {
 	for _, tc := range []struct {
 		res         convert.Currency

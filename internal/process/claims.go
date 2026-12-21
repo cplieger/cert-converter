@@ -222,6 +222,8 @@ func (s *Scanner) persistClaims(ctx context.Context, out *store) {
 	if err == nil {
 		err = out.replaceLinkAt(claimsFile)
 	}
+	// keep: once a write succeeds, later scans skip the same bytes, so a dropped
+	// not-durable WARN would never repeat.
 	if err == nil {
 		err = out.writeBounded(context.WithoutCancel(ctx), out.keep, claimsFile, data, claimsCeiling(s.opts.MaxScanEntries))
 	}

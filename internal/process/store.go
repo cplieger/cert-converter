@@ -80,11 +80,10 @@ func (s *store) writePEM(ctx context.Context, rel string, data []byte) writeRefu
 }
 
 // writeBounded puts data at rel atomically, creating its parent directory, and
-// takes the written file's reach as rel's reading. Every touch goes through the
-// confined root and a PINNED parent, so a symlink under /output cannot redirect
-// the write outside the mount or to another name. log takes the write's own
-// records: the scan's detail for an artifact, keep for the ownership record,
-// whose write a later scan does not repeat.
+// takes the written file's reach as rel's reading. The folder is created through
+// the confined root and the file is published through a PINNED parent, so a
+// symlink under /output cannot redirect the write outside the mount or to another
+// name. log takes the write's own records.
 func (s *store) writeBounded(ctx context.Context, log *slog.Logger, rel string, data []byte, maxBytes int64) writeRefusal {
 	if dir := path.Dir(rel); dir != "." {
 		if err := s.root.MkdirAll(dir, outputDirMode); err != nil {
@@ -145,10 +144,10 @@ func (s *store) sweepStaleTemps(ctx context.Context) (degraded bool) {
 	return s.logSweepOutcome(res, walkErr)
 }
 
-// logSweepOutcome emits the end-of-sweep logs: the walk error, the reclaimed-orphan
-// count, temps that could not be inspected or removed, and output sub-paths the
-// sweep could not enter. It reports whether any of them leaves temps behind.
-// Each record is about the whole sweep, so it goes through keep.
+// logSweepOutcome logs the end of the sweep: the reclaimed-temp count as an
+// audit, and the walk error, the temps that could not be inspected or removed and
+// the sub-paths the sweep could not enter as kept WARNs, each about the whole
+// sweep. It reports whether the sweep was degraded.
 func (s *store) logSweepOutcome(res filesafe.SweepResult, walkErr error) (degraded bool) {
 	logDir := logtext.Path(s.root.Name())
 	if walkErr != nil {

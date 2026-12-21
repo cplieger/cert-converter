@@ -90,6 +90,9 @@ func TestStoreLogSweepOutcome_operator_signals(t *testing.T) {
 			if got := logs.CountLevel(tt.wantLevel, tt.wantMsg); got != 1 {
 				t.Errorf("logSweepOutcome(%v) logged %q at %s %d times, want 1", tt.walkErr, tt.wantMsg, tt.wantLevel, got)
 			}
+			if _, ok := logs.AttrValue(capture.Message(tt.wantMsg), capture.AttrName("remediation")); tt.wantDegraded && !ok {
+				t.Errorf("logSweepOutcome(%v) logged %q with no remediation", tt.walkErr, tt.wantMsg)
+			}
 			// The attribute is asserted by KEY on the record carrying the message, so a
 			// value that happens to appear elsewhere in the line cannot satisfy it. An
 			// empty wantAttrValue asserts presence only.

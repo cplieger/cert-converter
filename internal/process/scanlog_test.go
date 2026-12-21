@@ -78,21 +78,32 @@ func TestScanLog_publish_logs_every_record_in_order_with_its_logger_attrs(t *tes
 	logger, logs := capture.New()
 	held := newScanLog(logger.Handler())
 	at := time.Date(2026, time.December, 21, 15, 0, 0, 0, time.UTC)
-	var pcs [1]uintptr
-	runtime.Callers(1, pcs[:])
+	attrs := func(i int) []slog.Attr {
+		out := []slog.Attr{slog.Int("n", i), slog.String("s", fmt.Sprint(i))}
+		if i == 0 {
+			for k := range 5 {
+				out = append(out, slog.Bool(fmt.Sprintf("extra%d", k), k%2 == 0))
+			}
+		}
+		return out
+	}
 	made := []struct {
 		log   *slog.Logger
 		msg   string
-		attrs []string
+		want  []slog.Attr
 		level slog.Level
 	}{
-		{log: held.log.With("from", "walk"), msg: "one", level: slog.LevelInfo, attrs: []string{"from=walk", "a=1", "b=2", "c=3"}},
-		{log: held.audit, msg: "two", level: slog.LevelWarn, attrs: []string{"a=1", "b=2", "c=3"}},
-		{log: held.keep.WithGroup("g"), msg: "three", level: slog.LevelDebug, attrs: []string{"g=[a=1 b=2 c=3]"}},
+		{log: held.log.With("from", "walk"), msg: "one", level: slog.LevelInfo, want: append([]slog.Attr{slog.String("from", "walk")}, attrs(0)...)},
+		{log: held.audit, msg: "two", level: slog.LevelWarn, want: attrs(1)},
+		{log: held.keep.WithGroup("g"), msg: "three", level: slog.LevelDebug, want: []slog.Attr{{Key: "g", Value: slog.GroupValue(attrs(2)...)}}},
+	}
+	var pcs [3]uintptr
+	if n := runtime.Callers(1, pcs[:]); n != len(pcs) {
+		t.Fatalf("runtime.Callers gave %d PCs, want %d", n, len(pcs))
 	}
 	for i, m := range made {
-		r := slog.NewRecord(at.Add(time.Duration(i)*time.Second), m.level, m.msg, pcs[0]+uintptr(i))
-		r.AddAttrs(slog.String("a", "1"), slog.Int("b", 2), slog.String("c", "3"))
+		r := slog.NewRecord(at.Add(time.Duration(i)*time.Second), m.level, m.msg, pcs[i])
+		r.AddAttrs(attrs(i)...)
 		if err := m.log.Handler().Handle(t.Context(), r); err != nil {
 			t.Fatal(err)
 		}
@@ -107,21 +118,21 @@ func TestScanLog_publish_logs_every_record_in_order_with_its_logger_attrs(t *tes
 	}
 	for i, r := range got {
 		m := made[i]
-		if r.Message != m.msg || r.Level != m.level || !r.Time.Equal(at.Add(time.Duration(i)*time.Second)) || r.PC != pcs[0]+uintptr(i) {
+		if r.Message != m.msg || r.Level != m.level || !r.Time.Equal(at.Add(time.Duration(i)*time.Second)) || r.PC != pcs[i] {
 			t.Errorf("record %d = %q %v at %v pc %x, want %q %v at %v pc %x", i, r.Message, r.Level, r.Time, r.PC,
-				m.msg, m.level, at.Add(time.Duration(i)*time.Second), pcs[0]+uintptr(i))
+				m.msg, m.level, at.Add(time.Duration(i)*time.Second), pcs[i])
 		}
-		if attrs := attrStrings(&r); !slices.Equal(attrs, m.attrs) {
-			t.Errorf("record %q has attributes %q, want %q", r.Message, attrs, m.attrs)
+		if got := recordAttrs(&r); !slices.EqualFunc(got, m.want, slog.Attr.Equal) {
+			t.Errorf("record %q has attributes %v, want %v", r.Message, got, m.want)
 		}
 	}
 }
 
-// attrStrings renders r's attributes in order, a group as its whole value.
-func attrStrings(r *slog.Record) []string {
-	var out []string
+// recordAttrs returns r's attributes in order.
+func recordAttrs(r *slog.Record) []slog.Attr {
+	var out []slog.Attr
 	r.Attrs(func(a slog.Attr) bool {
-		out = append(out, a.String())
+		out = append(out, a)
 		return true
 	})
 	return out
@@ -224,8 +235,15 @@ func TestScanLog_a_held_record_costs_about_its_estimate(t *testing.T) {
 	runtime.ReadMemStats(&after)
 	perRecord := int(int64(after.HeapAlloc)-int64(before.HeapAlloc)) / n
 	runtime.KeepAlive(held)
+	runtime.KeepAlive(paths)
+	if len(held.records) != n {
+		t.Fatalf("held %d records, want %d", len(held.records), n)
+	}
 	estimate := recordBytes(&held.records[0].record)
 	t.Logf("one held record: %d bytes retained, estimate %d", perRecord, estimate)
+	if perRecord > heldRecordBytes {
+		t.Errorf("one held record retains %d bytes, more than the %d-byte fixed charge", perRecord, heldRecordBytes)
+	}
 	if perRecord > 4*estimate {
 		t.Errorf("one held record retains %d bytes, more than 4 times the %d-byte estimate", perRecord, estimate)
 	}
