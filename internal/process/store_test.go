@@ -30,7 +30,7 @@ func newOutputStore(t *testing.T, dir string) *store {
 		t.Fatalf("setup: os.OpenRoot(%s): %v", dir, err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	return &store{root: root, formats: outputpolicy.DefaultFormats()}
+	return &store{root: root, formats: outputpolicy.DefaultFormats(), log: testLog, keep: testLog, audit: testLog}
 }
 
 // inspectCurrent asks store.inspect the DERIVED question most currency tests care about:
@@ -83,7 +83,7 @@ func TestStoreReconcile_reports_an_output_tree_it_cannot_enumerate(t *testing.T)
 	}
 	// Deliberately NOT newOutputStore: the closed root IS this test's failure
 	// injection, so the store must outlive its root handle here.
-	s := &store{root: root}
+	s := &store{root: root, log: testLog, keep: testLog, audit: testLog}
 	logs := captureLogs(t)
 
 	// sync over a tree holding one orphan: the mode that would delete, so nothing
@@ -462,7 +462,7 @@ func TestStoreRemoveOrphan_leaves_a_candidate_it_cannot_recheck(t *testing.T) {
 		t.Fatalf("setup: os.OpenRoot: %v", err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	s := &store{root: root}
+	s := &store{root: root, log: testLog, keep: testLog, audit: testLog}
 	logs := captureLogs(t)
 
 	if got := s.removeOrphan(strings.Repeat("a", 300) + ".pfx"); got != reapAttemptRefused {

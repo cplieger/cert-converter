@@ -341,7 +341,7 @@ func stoppedScan(t *testing.T, s *Scanner, limit int) (ScanResult, map[string]So
 	for _, st := range result.Sources {
 		got[st.Path] = st
 	}
-	return result, got
+	return *result, got
 }
 
 func removeInputs(t *testing.T, inDir string, names ...string) {

@@ -17,18 +17,9 @@ import (
 )
 
 // TestStoreLogSweepOutcome_operator_signals pins the /output sweep's end-of-sweep
-// log contract, which is the ONLY observable output of the sweep for three
-// conditions that never reach ScanResult or the health marker: a sweep that
-// aborted, candidates that could not be inspected or unlinked, and output
-// sub-paths the sweep could not enter. A shutdown abort must stay at Debug so a
-// normal container stop never pages, every other abort is a Warn, and the two
-// steady-state misconfiguration counters must reach the default level with their
-// count and a remediation hint (they are the only signal that atomic-write
-// artifacts are accumulating in /output).
-//
-// CleanupStaleTempsInRoot owns the sweep mechanics and returns counts; this
-// package tests the app-specific logs because their remediation names /output
-// and the deployment's user mapping. Runs serially because it swaps slog.Default().
+// records: a reclaimed orphan at INFO, and a failed sweep, uninspectable
+// candidates and unreadable sub-paths each at WARN with a remediation, each of
+// those three also marking the sweep degraded. Serial: it swaps slog.Default().
 func TestStoreLogSweepOutcome_operator_signals(t *testing.T) {
 	tests := []struct {
 		walkErr       error
@@ -72,11 +63,14 @@ func TestStoreLogSweepOutcome_operator_signals(t *testing.T) {
 			wantAttrKey:  "error",
 		},
 		{
-			name:        "a shutdown abort stays at debug",
-			walkErr:     context.Canceled,
-			wantLevel:   slog.LevelDebug,
-			wantMsg:     "stale temp cleanup cancelled during shutdown",
-			wantAttrKey: "error",
+			// Under a live scan a cancellation-shaped walk error is a failed sweep;
+			// a stopped scan publishes none of this (Run).
+			name:         "a cancellation-shaped walk error under a live scan warns",
+			walkErr:      context.Canceled,
+			wantLevel:    slog.LevelWarn,
+			wantMsg:      "stale temp cleanup failed",
+			wantDegraded: true,
+			wantAttrKey:  "error",
 		},
 	}
 
@@ -95,6 +89,9 @@ func TestStoreLogSweepOutcome_operator_signals(t *testing.T) {
 			}
 			if got := logs.CountLevel(tt.wantLevel, tt.wantMsg); got != 1 {
 				t.Errorf("logSweepOutcome(%v) logged %q at %s %d times, want 1", tt.walkErr, tt.wantMsg, tt.wantLevel, got)
+			}
+			if _, ok := logs.AttrValue(capture.Message(tt.wantMsg), capture.AttrName("remediation")); tt.wantDegraded && !ok {
+				t.Errorf("logSweepOutcome(%v) logged %q with no remediation", tt.walkErr, tt.wantMsg)
 			}
 			// The attribute is asserted by KEY on the record carrying the message, so a
 			// value that happens to appear elsewhere in the line cannot satisfy it. An

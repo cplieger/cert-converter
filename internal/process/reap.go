@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"slices"
 	"time"
 
@@ -61,9 +60,6 @@ type reapContext struct {
 	// log's ceiling dropped during this scan (observationLog.reserveWhole).
 	evidenceEvicted int
 	walkCompleted   bool
-	// shutdown is true when the walk ended because the process is stopping, which
-	// is not an operator-actionable incomplete enumeration.
-	shutdown bool
 }
 
 // walkEnumerationComplete reports whether nothing PREVENTED the walk from observing
@@ -86,13 +82,10 @@ func (r *reapContext) enumeratedInput() bool {
 const reapDisabledPhrase = "orphan removal is disabled for this scan"
 
 // logIncompleteInputEnumeration reports why orphan reconciliation is skipped when
-// the input enumeration is incomplete, and whether that disabled orphan removal.
-func logIncompleteInputEnumeration(rc *reapContext) (disabled bool) {
-	if rc.shutdown {
-		slog.Debug("skipping orphan reconciliation; scan cancelled during shutdown")
-		return false
-	}
-	slog.Warn(reapDisabledPhrase+": this scan cannot prove any /output artifact is orphaned",
+// the input enumeration is incomplete, which disables orphan removal.
+func (rp *reaper) logIncompleteInputEnumeration(rc *reapContext) {
+	rp.out.reapDisabled = true
+	rp.out.keep.Warn(reapDisabledPhrase+": this scan cannot prove any /output artifact is orphaned",
 		"walk_completed", rc.walkCompleted, "unreadable", rc.result.Unreadable,
 		"unresolved", rc.result.Unresolved, "vanished", rc.result.Vanished,
 		"total", rc.result.Total,
@@ -104,7 +97,6 @@ func logIncompleteInputEnumeration(rc *reapContext) (disabled bool) {
 			"if the scan stopped at the entry budget, raise MAX_SCAN_ENTRIES and the container's "+
 			"memory limit together, because one scan's memory grows with the total length of the "+
 			"paths it enumerates")
-	return true
 }
 
 // reconcile compares the output tree against the artifact set this scan expects
@@ -115,27 +107,23 @@ func (rp *reaper) reconcile(ctx context.Context, expected map[string]struct{}, r
 		return 0, nil
 	}
 	if !rc.enumeratedInput() {
-		rp.out.reapDisabled = logIncompleteInputEnumeration(rc)
+		rp.logIncompleteInputEnumeration(rc)
 		return 0, nil
 	}
 	outputs, walkSafe, err := rp.out.listOutputs(ctx)
 	if err != nil {
-		if IsShutdown(err) {
-			slog.Debug("orphan enumeration cancelled during shutdown", "error", logtext.Path(err.Error()))
-			return 0, err
-		}
 		if errors.Is(err, errOutputBudgetExceeded) {
 			// A SIZE condition, not a permission one: the generic WARN below
 			// points at /output ownership, which is the wrong diagnosis for a
 			// tree simply larger than one scan will enumerate.
 			rp.out.reapDisabled = true
-			slog.Warn(outputBudgetMsg,
+			rp.out.keep.Warn(outputBudgetMsg,
 				"error", logtext.Path(err.Error()), "dir", logtext.Path(rp.out.root.Name()),
 				"remediation", outputBudgetRemediation)
 			return 0, nil
 		}
 		rp.out.reapDisabled = true
-		slog.Warn("could not enumerate output orphans; "+reapDisabledPhrase,
+		rp.out.keep.Warn("could not enumerate output orphans; "+reapDisabledPhrase,
 			"error", logtext.Path(err.Error()), "dir", logtext.Path(rp.out.root.Name()),
 			"remediation", outputPermRemediation)
 		return 0, nil
@@ -172,7 +160,7 @@ func (rp *reaper) reportRetainedOrphans(orphaned []string, walkSafe bool) {
 	}
 	rp.out.unmatched = len(orphaned)
 	inaction, remediation := retentionProse(rp.mode, walkSafe)
-	slog.Warn(msg,
+	rp.out.keep.Warn(msg,
 		"count", len(orphaned), "paths", sampleOrphanPaths(orphaned),
 		"action", inaction,
 		"remediation", remediation)
@@ -235,11 +223,9 @@ func orphansOf(outputs []string, expected map[string]struct{}) []string {
 // deleting it — per-candidate stats under the mirror layout, a fresh /input
 // enumeration per candidate under the flat layout.
 func (rp *reaper) reapConfirmed(ctx context.Context, orphaned []string) (int, error) {
-	slog.Info(reapRecheckMsg,
+	rp.out.keep.Info(reapRecheckMsg,
 		"count", len(orphaned), "recheck_in", reapDeferral.String())
 	if err := waitBeforeReap(ctx, reapDeferral); err != nil {
-		slog.Debug("orphan removal abandoned during shutdown before the confirming re-check",
-			"candidates", len(orphaned), "error", logtext.Path(err.Error()))
 		return 0, err
 	}
 	return rp.removeConfirmed(ctx, orphaned)
@@ -408,11 +394,11 @@ const otherLayoutRetainedMsg = "keeping output artifacts laid out for a differen
 
 // logOtherLayoutRetained emits that record, or nothing when nothing was kept
 // for layout reasons, and reports whether it kept any.
-func logOtherLayoutRetained(kept []string) bool {
+func (rp *reaper) logOtherLayoutRetained(kept []string) bool {
 	if len(kept) == 0 {
 		return false
 	}
-	slog.Warn(otherLayoutRetainedMsg,
+	rp.out.keep.Warn(otherLayoutRetainedMsg,
 		"count", len(kept), "paths", sampleOrphanPaths(kept),
 		"remediation", "set OUTPUT_LAYOUT explicitly to have sync reconcile the previous layout's artifacts away, or remove them by hand")
 	return true
@@ -423,12 +409,12 @@ func logOtherLayoutRetained(kept []string) bool {
 func (rp *reaper) removeConfirmed(ctx context.Context, candidates []string) (int, error) {
 	var deleted int
 	var removedPaths, refusedPaths, otherLayout []string
-	// Deferred so all three records cover what happened on every exit from this
-	// loop, including the shutdown return below.
+	// Deferred so the three records cover every exit from this loop, the stop's
+	// included.
 	defer func() {
-		logReapAudit(removedPaths)
-		logReapRefusals(refusedPaths)
-		if logOtherLayoutRetained(otherLayout) {
+		rp.logReapAudit(removedPaths)
+		rp.logReapRefusals(refusedPaths)
+		if rp.logOtherLayoutRetained(otherLayout) {
 			rp.out.otherLayoutKept = true
 		}
 	}()
@@ -452,22 +438,18 @@ func (rp *reaper) removeConfirmed(ctx context.Context, candidates []string) (int
 				// same tree would answer every remaining candidate the same way,
 				// so a per-candidate repeat would only multiply the WARN.
 				rp.out.reapDisabled = true
-				slog.Warn(flatRecheckIncompleteMsg,
+				rp.out.keep.Warn(flatRecheckIncompleteMsg,
 					"removed", deleted, "remaining", len(candidates)-i,
 					"error", logtext.Path(err.Error()),
 					"remediation", recheckUnreadableRemediation)
 				return deleted, nil
 			case err != nil:
-				slog.Debug("orphan removal interrupted by shutdown during the confirming re-check",
-					"removed", deleted, "remaining", len(candidates)-i, "error", logtext.Path(err.Error()))
 				return deleted, err
 			case !remove:
 				continue
 			}
 		}
 		if err := ctx.Err(); err != nil {
-			slog.Debug("orphan removal interrupted by shutdown",
-				"removed", deleted, "remaining", len(candidates)-i, "error", logtext.Path(err.Error()))
 			return deleted, err
 		}
 		switch rp.out.removeOrphan(rel) {
@@ -484,8 +466,8 @@ func (rp *reaper) removeConfirmed(ctx context.Context, candidates []string) (int
 }
 
 // recheckAllowsRemoval routes one candidate's pre-unlink source re-check to the
-// layout's own evidence. A non-nil error is a shutdown or errRecheckIncomplete;
-// both stop the loop, only the former propagates out of it.
+// layout's own evidence. A non-nil error is errRecheckIncomplete or the mirror
+// re-check's stop; both stop the loop, only the latter propagates out of it.
 func (rp *reaper) recheckAllowsRemoval(ctx context.Context, rel string) (bool, error) {
 	if rp.layoutMode == outputpolicy.LayoutFlat {
 		return rp.flatAllowsRemoval(ctx, rel)
@@ -505,19 +487,16 @@ func (rp *reaper) flatAllowsRemoval(ctx context.Context, rel string) (bool, erro
 		return false, nil
 	}
 	inv, err := rp.enumerateFlatInventory(ctx)
-	switch {
-	case err != nil && IsShutdown(err):
-		return false, err
-	case err != nil:
+	if err != nil {
 		return false, fmt.Errorf("%w: %w", errRecheckIncomplete, err)
 	}
 	if _, claimed := inv.expected[rel]; claimed {
-		slog.Info("keeping an output artifact whose source came back during the confirmation delay",
+		rp.out.log.Info("keeping an output artifact whose source came back during the confirmation delay",
 			"path", logtext.Path(rel))
 		return false, nil
 	}
 	if _, held := inv.loneKeys[layout.FlatStem(layout.OutputStem(rel))]; held {
-		slog.Warn(loneKeyRetainedMsg,
+		rp.out.log.Warn(loneKeyRetainedMsg,
 			"path", logtext.Path(rel),
 			"remediation", loneKeyRemediation(rp.mode))
 		return false, nil
@@ -544,10 +523,10 @@ func (rp *reaper) ownerKeeps(rel string) bool {
 	case verdictAbsent:
 		return false
 	case verdictPresent:
-		slog.Info("keeping an output artifact whose source came back during the confirmation delay",
+		rp.out.log.Info("keeping an output artifact whose source came back during the confirmation delay",
 			"path", logtext.Path(rel), "input", logtext.Path(owner))
 	default:
-		slog.Warn(recheckUnreadableMsg,
+		rp.out.log.Warn(recheckUnreadableMsg,
 			"path", logtext.Path(rel), "input", logtext.Path(owner), "error", logtext.Path(err.Error()),
 			"remediation", recheckUnreadableRemediation)
 	}
@@ -568,14 +547,14 @@ func (rp *reaper) sourceAllowsRemoval(ctx context.Context, rel string) (bool, er
 		return false, err
 	}
 	if absentErr != nil {
-		slog.Warn(recheckUnreadableMsg,
+		rp.out.log.Warn(recheckUnreadableMsg,
 			"path", logtext.Path(rel), "input", logtext.Path(cert),
 			"error", logtext.Path(absentErr.Error()),
 			"remediation", recheckUnreadableRemediation)
 		return false, nil
 	}
 	if !absent {
-		slog.Info("keeping an output artifact whose source came back during the confirmation delay",
+		rp.out.log.Info("keeping an output artifact whose source came back during the confirmation delay",
 			"path", logtext.Path(rel), "input", logtext.Path(cert))
 		return false, nil
 	}
@@ -605,7 +584,7 @@ func (rp *reaper) keyRetention(rel, cert string) func() {
 		return nil
 	case verdictPresent, verdictMismatch:
 		return func() {
-			slog.Warn(loneKeyRetainedMsg,
+			rp.out.log.Warn(loneKeyRetainedMsg,
 				"path", logtext.Path(rel), "input", logtext.Path(cert), "key", logtext.Path(key),
 				"remediation", loneKeyRemediation(rp.mode))
 		}
@@ -613,7 +592,7 @@ func (rp *reaper) keyRetention(rel, cert string) func() {
 		// An Unproven key proves nothing: fail closed without claiming a key was
 		// observed.
 		return func() {
-			slog.Warn(recheckUnreadableMsg,
+			rp.out.log.Warn(recheckUnreadableMsg,
 				"path", logtext.Path(rel), "input", logtext.Path(cert), "key", logtext.Path(key),
 				"error", logtext.Path(err.Error()),
 				"remediation", recheckUnreadableRemediation)
@@ -652,22 +631,24 @@ const recheckUnreadableRemediation = "fix the /input mount named in the error (u
 const reapAuditMsg = "removed output artifacts that are no longer requested"
 
 // logReapAudit emits the deletion record, or nothing when nothing was deleted.
-func logReapAudit(removed []string) {
+// It is an audit: a scan a stop ends logs it too.
+func (rp *reaper) logReapAudit(removed []string) {
 	if len(removed) == 0 {
 		return
 	}
-	slog.Warn(reapAuditMsg,
+	rp.out.audit.Warn(reapAuditMsg,
 		"count", len(removed), "paths", sampleOrphanPaths(removed),
 		"remediation", "expected under OUTPUT_LIFECYCLE=sync; set OUTPUT_LIFECYCLE=warn to have this app report orphans instead of deleting them")
 }
 
-// logReapRefusals emits the failure half of the deletion audit, and nothing when
-// nothing was refused.
-func logReapRefusals(refused []string) {
+// logReapRefusals logs one kept record for the confirmed orphans whose removal
+// was refused, and nothing when none was. It is a diagnostic, not an audit: a
+// stopped scan does not log it.
+func (rp *reaper) logReapRefusals(refused []string) {
 	if len(refused) == 0 {
 		return
 	}
-	slog.Warn(removalRefusedMsg,
+	rp.out.keep.Warn(removalRefusedMsg,
 		"count", len(refused), "paths", sampleOrphanPaths(refused),
 		"remediation", "review the per-path WARN records from this scan and repair the reported /output layout, non-regular occupant, or permissions")
 }

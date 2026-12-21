@@ -53,9 +53,9 @@ type fileReaches struct {
 	files map[string]*filesafe.Reach
 }
 
-// set records rel's reading, nil for owner-only. A nil fileReaches records
-// nothing.
-func (r *fileReaches) set(rel string, reach *filesafe.Reach) {
+// set records rel's reading, nil for owner-only, and logs a wide one to log. A
+// nil fileReaches records nothing.
+func (r *fileReaches) set(log *slog.Logger, rel string, reach *filesafe.Reach) {
 	if r == nil {
 		return
 	}
@@ -64,7 +64,7 @@ func (r *fileReaches) set(rel string, reach *filesafe.Reach) {
 	}
 	r.files[rel] = reach
 	if reach != nil {
-		slog.Debug(fileReachMsg, "path", logtext.Path(rel), "grant", grantOf(reach), "reach", reach.String())
+		log.Debug(fileReachMsg, "path", logtext.Path(rel), "grant", grantOf(reach), "reach", reach.String())
 	}
 }
 
@@ -120,20 +120,16 @@ func (r *fileReaches) instance() *FileReach {
 
 // reportFileReach reports the readings' instance as the standing data_reach_wide
 // condition and returns it: a WARN when it begins or its grant changes, DEBUG
-// while it holds, and the clear record once no reading is wider than owner-only.
-// A scan that ran to the end has replaced the start probe's prediction. A scan
-// a stop ended reports nothing: the stop wins.
-func (s *Scanner) reportFileReach(complete, stopped bool) *FileReach {
+// while it holds, and the clear record once no reading is wider than owner-only,
+// to log. A scan that ran to the end has replaced the start probe's prediction.
+func (s *Scanner) reportFileReach(log *slog.Logger, complete bool) *FileReach {
 	if complete {
 		s.fileReach.probe = nil
 	}
 	key := standingKey{kind: condDataReachWide}
 	inst := s.fileReach.instance()
-	if stopped {
-		return inst
-	}
 	if inst == nil {
-		s.standing.clear(key)
+		s.standing.clear(log, key)
 		return nil
 	}
 	level := slog.LevelDebug
@@ -147,7 +143,7 @@ func (s *Scanner) reportFileReach(complete, stopped bool) *FileReach {
 	if inst.First != "" {
 		attrs = append(attrs, "first", logtext.Path(inst.First))
 	}
-	slog.Log(context.Background(), level, fileReachMsg, append(attrs, "remediation", fileReachRemediation)...)
+	log.Log(context.Background(), level, fileReachMsg, append(attrs, "remediation", fileReachRemediation)...)
 	return inst
 }
 

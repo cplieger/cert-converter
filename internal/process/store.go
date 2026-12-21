@@ -36,6 +36,9 @@ const outputPermRemediation = "check /output ownership and permissions for the U
 // store owns every touch of the output tree.
 type store struct {
 	root *os.Root
+	// log, keep and audit hold this scan's detail, its scan-wide records and the
+	// audits of the removals it completes, until Run decides (scanLog).
+	log, keep, audit *slog.Logger
 	// reach is the reach reading of every file this app wrote or found in /output,
 	// carried across scans.
 	reach *fileReaches
@@ -68,34 +71,33 @@ var writeFileInRoot = filesafe.WriteFileInRoot
 
 // write publishes a PKCS#12 artifact under the bundle read/write ceiling.
 func (s *store) write(ctx context.Context, rel string, data []byte) writeRefusal {
-	return s.writeBounded(ctx, rel, data, maxPFXSize)
+	return s.writeBounded(ctx, s.log, rel, data, maxPFXSize)
 }
 
 // writePEM publishes one PEM artifact under the expansion-aware PEM ceiling.
 func (s *store) writePEM(ctx context.Context, rel string, data []byte) writeRefusal {
-	return s.writeBounded(ctx, rel, data, convert.MaxPEMOutputBytes)
+	return s.writeBounded(ctx, s.log, rel, data, convert.MaxPEMOutputBytes)
 }
 
 // writeBounded puts data at rel atomically, creating its parent directory, and
-// takes the written file's reach as rel's reading. Every touch goes through the
-// confined root and a PINNED parent, so a symlink under /output cannot redirect
-// the write outside the mount or to another name. A write that fails once ctx,
-// the process's stop signal, has ended carries the stop, so it reads as a
-// shutdown and never as a conversion failure.
-func (s *store) writeBounded(ctx context.Context, rel string, data []byte, maxBytes int64) writeRefusal {
+// takes the written file's reach as rel's reading. The folder is created through
+// the confined root and the file is published through a PINNED parent, so a
+// symlink under /output cannot redirect the write outside the mount or to another
+// name. log takes the write's own records.
+func (s *store) writeBounded(ctx context.Context, log *slog.Logger, rel string, data []byte, maxBytes int64) writeRefusal {
 	if dir := path.Dir(rel); dir != "." {
 		if err := s.root.MkdirAll(dir, outputDirMode); err != nil {
 			cause := classifyWriteErrno(err)
 			if cause == refusalTransient {
 				cause = refusalOutputLayout
 			}
-			return refuseWrite(cause, "write output: create output directory for %q: %w", rel, stopped(ctx, err))
+			return refuseWrite(cause, "write output: create output directory for %q: %w", rel, err)
 		}
 	}
 	parent, base, err := filesafe.OpenParentInRoot(s.root, rel)
 	if err != nil {
 		return refuseWrite(classifyPinRefusal(err),
-			"write output: pin output directory for %q: %w", rel, stopped(ctx, err))
+			"write output: pin output directory for %q: %w", rel, err)
 	}
 	defer func() { _ = parent.Close() }()
 	res, err := writeFileInRoot(ctx, parent, base, data,
@@ -107,16 +109,16 @@ func (s *store) writeBounded(ctx context.Context, rel string, data []byte, maxBy
 		// A failed rename can still have published the file, so the reach walk
 		// reads it again.
 		delete(s.reached, rel)
-		return refuseWrite(classifyWriteErrno(err), "write output: %w", stopped(ctx, err))
+		return refuseWrite(classifyWriteErrno(err), "write output: %w", err)
 	}
 	if s.written == nil {
 		s.written = make(map[string]struct{})
 	}
 	s.written[rel] = struct{}{}
 	s.reached = setAdd(s.reached, rel)
-	s.reach.set(rel, res.Reach)
-	if !res.Durable && ctx.Err() == nil {
-		slog.Warn(notDurableMsg, "path", logtext.Path(rel), "remediation", notDurableRemediation)
+	s.reach.set(log, rel, res.Reach)
+	if !res.Durable {
+		log.Warn(notDurableMsg, "path", logtext.Path(rel), "remediation", notDurableRemediation)
 	}
 	return nil
 }
@@ -127,15 +129,6 @@ const notDurableMsg = "a file was written to /output but its folder could not be
 // notDurableRemediation is the operator action for notDurableMsg.
 const notDurableRemediation = "check the filesystem backing /output; the next write of this file flushes its folder again"
 
-// stopped is err joined with ctx's stop once ctx has ended, so IsShutdown reads
-// a failure that overlapped the stop as the stop, which wins.
-func stopped(ctx context.Context, err error) error {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return errors.Join(ctxErr, err)
-	}
-	return err
-}
-
 // --- Stale-temp sweep (store-owned) ---
 
 // staleTempAge is the age past which a filesafe temp is considered orphaned by
@@ -143,40 +136,39 @@ func stopped(ctx context.Context, err error) error {
 const staleTempAge = time.Hour
 
 // sweepStaleTemps removes atomic-write temp files orphaned by an interrupted
-// write, then narrates the outcome. swept is false when shutdown cut the sweep
-// short, which proves nothing either way.
-func (s *store) sweepStaleTemps(ctx context.Context) (degraded, swept bool) {
-	res, walkErr := filesafe.CleanupStaleTempsInRoot(ctx, s.root, staleTempAge, filesafe.WithRecursive(true))
-	return s.logSweepOutcome(res, walkErr), walkErr == nil || !IsShutdown(walkErr)
+// write, then narrates the outcome, and reports whether temps are left behind.
+// The sweep's own records go to the scan's log too.
+func (s *store) sweepStaleTemps(ctx context.Context) (degraded bool) {
+	res, walkErr := filesafe.CleanupStaleTempsInRoot(ctx, s.root, staleTempAge,
+		filesafe.WithRecursive(true), filesafe.WithLogger(s.log))
+	return s.logSweepOutcome(res, walkErr)
 }
 
-// logSweepOutcome emits the end-of-sweep logs: the walk error, the reclaimed-orphan
-// count, temps that could not be inspected or removed, and output sub-paths the
-// sweep could not enter. It reports whether any of them leaves temps behind.
+// logSweepOutcome logs the end of the sweep: the reclaimed-temp count as an
+// audit, and the walk error, the temps that could not be inspected or removed and
+// the sub-paths the sweep could not enter as kept WARNs, each about the whole
+// sweep. It reports whether the sweep was degraded.
 func (s *store) logSweepOutcome(res filesafe.SweepResult, walkErr error) (degraded bool) {
 	logDir := logtext.Path(s.root.Name())
 	if walkErr != nil {
-		if IsShutdown(walkErr) {
-			slog.Debug("stale temp cleanup cancelled during shutdown", "dir", logDir, "error", logtext.Path(walkErr.Error()))
-		} else {
-			degraded = true
-			slog.Warn("stale temp cleanup failed", "dir", logDir, "error", logtext.Path(walkErr.Error()),
-				"remediation", outputPermRemediation)
-		}
+		degraded = true
+		s.keep.Warn("stale temp cleanup failed", "dir", logDir, "error", logtext.Path(walkErr.Error()),
+			"remediation", outputPermRemediation)
 	}
 	if res.Removed > 0 {
 		// A reclaimed orphan is evidence of an earlier interrupted write, so it
 		// belongs at the default level rather than only under LOG_LEVEL=debug.
-		slog.Info("reaped stale temp files", "dir", logDir, "count", res.Removed)
+		// An audit: a scan a stop ends logs it too.
+		s.audit.Info("reaped stale temp files", "dir", logDir, "count", res.Removed)
 	}
 	if res.Failed > 0 {
 		degraded = true
-		slog.Warn("some stale output temps could not be inspected or removed", "dir", logDir,
+		s.keep.Warn("some stale output temps could not be inspected or removed", "dir", logDir,
 			"count", res.Failed, "remediation", outputPermRemediation)
 	}
 	if res.Unreadable > 0 {
 		degraded = true
-		slog.Warn("some output paths could not be inspected during stale temp cleanup",
+		s.keep.Warn("some output paths could not be inspected during stale temp cleanup",
 			"dir", logDir, "count", res.Unreadable, "remediation", outputPermRemediation)
 	}
 	return degraded
@@ -235,21 +227,21 @@ func (s *store) inspect(ctx context.Context, rel string, want convert.Analysis,
 		// A pin this app cannot obtain degrades the same way a stat failure
 		// does, rather than failing the pair; the remediation is the pin
 		// cause's own.
-		slog.Warn(priorPinRefusedMsg,
+		s.log.Warn(priorPinRefusedMsg,
 			"path", logtext.Path(rel), "error", logtext.Path(err.Error()),
 			"remediation", classifyPinRefusal(err).remediation())
 		return contentUnverified, nil
 	}
 	defer func() { _ = parent.Close() }()
 
-	f, fi, content, opened := s.openPrior(ctx, parent, base, rel, "cannot stat prior pfx; regenerating")
+	f, fi, content, opened := s.openPrior(parent, base, rel, "cannot stat prior pfx; regenerating")
 	if !opened {
 		return content, nil
 	}
 	defer func() { _ = f.Close() }()
 
 	if fi.Size() > maxPFXSize {
-		slog.Warn("prior pfx exceeds the readable bound; regenerating",
+		s.log.Warn("prior pfx exceeds the readable bound; regenerating",
 			"path", logtext.Path(rel), "size", fi.Size(), "limit", maxPFXSize)
 		return contentUnverified, nil
 	}
@@ -261,7 +253,7 @@ func (s *store) inspect(ctx context.Context, rel string, want convert.Analysis,
 		}
 		// The file is open, so a failed read says nothing about what the path
 		// holds: nothing was compared.
-		slog.Warn("cannot read prior pfx; regenerating",
+		s.log.Warn("cannot read prior pfx; regenerating",
 			"path", logtext.Path(rel), "error", logtext.Path(err.Error()),
 			"remediation", outputPermRemediation)
 		return contentUnverified, nil
@@ -270,12 +262,12 @@ func (s *store) inspect(ctx context.Context, rel string, want convert.Analysis,
 	// CheckCurrency owns the mandatory preflight -> profile -> decode -> content
 	// order; this layer only maps its typed outcome to output-tree policy.
 	res := want.CheckCurrency(prior, password, wantEncoder)
-	return contentFromCurrency(ctx, rel, res, wantEncoder)
+	return s.contentFromCurrency(ctx, rel, res, wantEncoder)
 }
 
 // contentFromCurrency turns a convert.Currency outcome into a content fact: what each
 // outcome means about the bytes on disk, with its own diagnostic.
-func contentFromCurrency(ctx context.Context, rel string, res convert.Currency,
+func (s *store) contentFromCurrency(ctx context.Context, rel string, res convert.Currency,
 	wantEncoder convert.EncoderType,
 ) (contentState, error) {
 	// Shutdown wins before every verdict arm below: it is state-independent.
@@ -286,25 +278,25 @@ func contentFromCurrency(ctx context.Context, rel string, res convert.Currency,
 	case convert.CurrencyPreflightFailed:
 		// The preflight refused to look: key-derivation counts outside the
 		// spendable-CPU bound mean nothing about these bytes was compared.
-		slog.Debug("prior pfx failed preflight; regenerating", "path", logtext.Path(rel), "error", logtext.Path(res.Err.Error()))
+		s.log.Debug("prior pfx failed preflight; regenerating", "path", logtext.Path(rel), "error", logtext.Path(res.Err.Error()))
 		return contentUnverified, nil
 	case convert.CurrencyForeign:
-		slog.Debug("prior pfx was not written by this app; regenerating", "path", logtext.Path(rel), "error", logtext.Path(res.Err.Error()))
+		s.log.Debug("prior pfx was not written by this app; regenerating", "path", logtext.Path(rel), "error", logtext.Path(res.Err.Error()))
 		return contentVerifiedStale, nil
 	case convert.CurrencyProfileMismatch:
 		// A deliberate PFX_ENCODER change.
-		slog.Info("prior pfx uses a different encoder profile; regenerating",
+		s.log.Info("prior pfx uses a different encoder profile; regenerating",
 			"path", logtext.Path(rel), "found", string(res.Profile), "configured", string(wantEncoder))
 		return contentVerifiedStale, nil
 	case convert.CurrencyDecodeFailed:
-		slog.Debug("prior pfx did not decode; regenerating", "path", logtext.Path(rel), "error", logtext.Path(res.Err.Error()))
+		s.log.Debug("prior pfx did not decode; regenerating", "path", logtext.Path(rel), "error", logtext.Path(res.Err.Error()))
 		return contentVerifiedStale, nil
 	case convert.CurrencyMatch:
 		return contentVerifiedCurrent, nil
 	case convert.CurrencyContentMismatch:
 		return contentVerifiedStale, nil
 	default:
-		slog.Warn("prior pfx currency verdict is not one this app maps; regenerating",
+		s.log.Warn("prior pfx currency verdict is not one this app maps; regenerating",
 			"path", logtext.Path(rel), "reason", string(res.Reason))
 		return contentUnverified, nil
 	}
@@ -321,14 +313,14 @@ func (s *store) inspectRaw(ctx context.Context, rel string, want []byte) (conten
 		s.artifactGone(rel)
 		return contentVerifiedStale, nil
 	case err != nil:
-		slog.Warn("cannot pin the output directory of a prior output; regenerating",
+		s.log.Warn("cannot pin the output directory of a prior output; regenerating",
 			"path", logtext.Path(rel), "error", logtext.Path(err.Error()),
 			"remediation", classifyPinRefusal(err).remediation())
 		return contentUnverified, nil
 	}
 	defer func() { _ = parent.Close() }()
 
-	f, fi, content, opened := s.openPrior(ctx, parent, base, rel, "cannot stat prior output; regenerating")
+	f, fi, content, opened := s.openPrior(parent, base, rel, "cannot stat prior output; regenerating")
 	if !opened {
 		return content, nil
 	}
@@ -342,7 +334,7 @@ func (s *store) inspectRaw(ctx context.Context, rel string, want []byte) (conten
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return contentUnresolved, fmt.Errorf("read prior output: %w", errors.Join(ctxErr, err))
 		}
-		slog.Warn("cannot read prior output; regenerating",
+		s.log.Warn("cannot read prior output; regenerating",
 			"path", logtext.Path(rel), "error", logtext.Path(err.Error()),
 			"remediation", outputPermRemediation)
 		return contentUnverified, nil
@@ -358,9 +350,8 @@ func (s *store) inspectRaw(ctx context.Context, rel string, want []byte) (conten
 // opened is false when there is no regular file to read, with what that
 // resolves about rel's content: a missing name, a link or another kind of object
 // is no usable prior artifact, and an open refused for another cause, a name
-// replaced during the lookup included, is unverified, reported under failedMsg
-// unless ctx, the process's stop signal, has ended.
-func (s *store) openPrior(ctx context.Context, parent *os.Root, base, rel, failedMsg string) (f *os.File, fi os.FileInfo, content contentState, opened bool) {
+// replaced during the lookup included, is unverified, reported under failedMsg.
+func (s *store) openPrior(parent *os.Root, base, rel, failedMsg string) (f *os.File, fi os.FileInfo, content contentState, opened bool) {
 	f, fi, err := filesafe.OpenRegularInRootNoFollow(parent, base)
 	switch {
 	case err == nil:
@@ -380,16 +371,14 @@ func (s *store) openPrior(ctx context.Context, parent *os.Root, base, rel, faile
 		if notRegular, ok := errors.AsType[*filesafe.NotRegularError](err); ok {
 			mode = notRegular.Mode
 		}
-		slog.Warn("prior output path is not a regular file; regenerating",
+		s.log.Warn("prior output path is not a regular file; regenerating",
 			"path", logtext.Path(rel), "mode", mode.String(),
 			"remediation", "remove whatever occupies the output path; this app writes only regular files there")
 		return nil, nil, contentVerifiedStale, false
 	}
-	if ctx.Err() == nil {
-		slog.Warn(failedMsg,
-			"path", logtext.Path(rel), "error", logtext.Path(err.Error()),
-			"remediation", outputPermRemediation)
-	}
+	s.log.Warn(failedMsg,
+		"path", logtext.Path(rel), "error", logtext.Path(err.Error()),
+		"remediation", outputPermRemediation)
 	return nil, nil, contentUnverified, false
 }
 
@@ -404,15 +393,15 @@ func (s *store) readReach(rel string, f *os.File) {
 	switch {
 	case errors.Is(err, filesafe.ErrNotOwned):
 		s.reach.drop(rel)
-		slog.Debug("an /output file is not owned by this app's user, so its reach is not reported",
+		s.log.Debug("an /output file is not owned by this app's user, so its reach is not reported",
 			"path", logtext.Path(rel))
 	case err != nil:
 		if !s.reach.has(rel) {
-			s.reach.set(rel, &filesafe.Reach{Kind: filesafe.ReachUnproven})
+			s.reach.set(s.log, rel, &filesafe.Reach{Kind: filesafe.ReachUnproven})
 		}
-		slog.Debug("the reach of an /output file could not be read", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
+		s.log.Debug("the reach of an /output file could not be read", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
 	default:
-		s.reach.set(rel, reach)
+		s.reach.set(s.log, rel, reach)
 	}
 }
 
@@ -464,7 +453,7 @@ func (s *store) newestArtifact(artifacts []string) time.Time {
 		fi, err := s.root.Lstat(rel)
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
-				slog.Debug("cannot read an output artifact's modification time", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
+				s.log.Debug("cannot read an output artifact's modification time", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
 			}
 			continue
 		}
@@ -529,7 +518,7 @@ func (s *store) findOwnFiles(ctx context.Context) (found map[string]struct{}, co
 		return nil
 	})
 	if err != nil {
-		slog.Debug("the reach walk of /output stopped; files it did not reach keep their readings",
+		s.keep.Debug("the reach walk of /output stopped; files it did not reach keep their readings",
 			"error", logtext.Path(err.Error()))
 		complete = false
 	}
@@ -543,7 +532,7 @@ func (s *store) findOwnFiles(ctx context.Context) (found map[string]struct{}, co
 func (s *store) readFoundReach(rel string) {
 	parent, base, err := filesafe.OpenParentInRoot(s.root, rel)
 	if err != nil {
-		slog.Debug("the folder of an /output file could not be pinned", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
+		s.log.Debug("the folder of an /output file could not be pinned", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
 		return
 	}
 	defer func() { _ = parent.Close() }()
@@ -555,7 +544,7 @@ func (s *store) readFoundReach(rel string) {
 	case errors.Is(err, fs.ErrNotExist) && !errors.Is(err, filesafe.ErrRaced):
 		s.artifactGone(rel)
 	default:
-		slog.Debug("the reach of an /output file could not be read", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
+		s.log.Debug("the reach of an /output file could not be read", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
 	}
 }
 
@@ -686,7 +675,7 @@ var readBoundedFile = filesafe.ReadBoundedFile
 // root-relative paths in walk order, plus whether this walk saw the tree completely
 // enough for a deletion decision to rest on it.
 func (s *store) listOutputs(ctx context.Context) (found []string, safe bool, err error) {
-	walk := outputWalk{budget: scanbudget.NewCounter(s.maxEntries), formats: s.formats}
+	walk := outputWalk{budget: scanbudget.NewCounter(s.maxEntries), formats: s.formats, log: s.log}
 	if err := filesafe.WalkDirInRoot(ctx, s.root, func(rel string, d fs.DirEntry, err error) error {
 		return walk.visit(ctx, rel, d, err)
 	}); err != nil {
@@ -714,6 +703,8 @@ const outputBudgetRemediation = "check that /output is mounted at the generated-
 // outputWalk is listOutputs' visitor state: the candidate list plus the two
 // deletion-safety counters that derive the verdict.
 type outputWalk struct {
+	// log is the scan's log.
+	log        *slog.Logger
 	found      []string
 	unreadable int
 	symlinked  int
@@ -737,11 +728,11 @@ func (w *outputWalk) visit(ctx context.Context, rel string, d fs.DirEntry, err e
 			return err
 		}
 		if errors.Is(err, fs.ErrNotExist) {
-			slog.Debug("skipping output path that vanished during the orphan walk",
+			w.log.Debug("skipping output path that vanished during the orphan walk",
 				"path", logtext.Path(rel), "error", logtext.Path(err.Error()))
 			return nil
 		}
-		slog.Debug("skipping unreadable output path while looking for orphans", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
+		w.log.Debug("skipping unreadable output path while looking for orphans", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
 		w.unreadable++
 		return nil
 	}
@@ -752,7 +743,7 @@ func (w *outputWalk) visit(ctx context.Context, rel string, d fs.DirEntry, err e
 		return fmt.Errorf("%w: stopped at %d entries (%s)", errOutputBudgetExceeded, w.budget.Count(), rel)
 	}
 	if d.Type()&fs.ModeSymlink != 0 {
-		slog.Debug("output tree contains a symlink; "+reapDisabledPhrase, "path", logtext.Path(rel))
+		w.log.Debug("output tree contains a symlink; "+reapDisabledPhrase, "path", logtext.Path(rel))
 		w.symlinked++
 		return nil
 	}
@@ -768,19 +759,20 @@ func (w *outputWalk) visit(ctx context.Context, rel string, d fs.DirEntry, err e
 	return nil
 }
 
-// logOrphanWalkOutcome emits the orphan walk's single aggregate Warn.
+// logOrphanWalkOutcome emits the orphan walk's aggregate WARNs through keep:
+// each one is about the whole walk and disables removal for the scan.
 func (s *store) logOrphanWalkOutcome(unreadable, symlinked int) {
 	logDir := logtext.Path(s.root.Name())
 	if unreadable > 0 || symlinked > 0 {
 		s.reapDisabled = true
 	}
 	if unreadable > 0 {
-		slog.Warn("some output paths could not be read while looking for orphans; "+reapDisabledPhrase,
+		s.keep.Warn("some output paths could not be read while looking for orphans; "+reapDisabledPhrase,
 			"dir", logDir, "count", unreadable,
 			"remediation", outputPermRemediation)
 	}
 	if symlinked > 0 {
-		slog.Warn("output tree contains symlinks; "+reapDisabledPhrase,
+		s.keep.Warn("output tree contains symlinks; "+reapDisabledPhrase,
 			"dir", logDir, "count", symlinked,
 			"remediation", "remove symlinks from /output, or mount the real output directory instead of linking to it")
 	}
@@ -814,10 +806,10 @@ func (s *store) removeOrphan(rel string) reapAttempt {
 	parent, base, err := filesafe.OpenParentInRoot(s.root, rel)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			slog.Debug("orphaned output vanished before removal", "path", logRel)
+			s.log.Debug("orphaned output vanished before removal", "path", logRel)
 			return reapAttemptVanished
 		}
-		slog.Warn(pinRedirectedMsg, "path", logRel, "error", logtext.Path(err.Error()),
+		s.log.Warn(pinRedirectedMsg, "path", logRel, "error", logtext.Path(err.Error()),
 			"remediation", outputPinRemediation)
 		return reapAttemptRefused
 	}
@@ -827,28 +819,28 @@ func (s *store) removeOrphan(rel string) reapAttempt {
 	fi, statErr := parent.Lstat(base)
 	switch {
 	case errors.Is(statErr, fs.ErrNotExist):
-		slog.Debug("orphaned output vanished before removal", "path", logRel)
+		s.log.Debug("orphaned output vanished before removal", "path", logRel)
 		return reapAttemptVanished
 	case statErr != nil:
-		slog.Warn("could not re-check an orphaned output before removing it; leaving it in place",
+		s.log.Warn("could not re-check an orphaned output before removing it; leaving it in place",
 			"path", logRel, "error", logtext.Path(statErr.Error()), "remediation", outputPermRemediation)
 		return reapAttemptRefused
 	case !fi.Mode().IsRegular():
-		slog.Warn("orphaned output path is not a regular file; leaving it in place",
+		s.log.Warn("orphaned output path is not a regular file; leaving it in place",
 			"path", logRel, "mode", fi.Mode().String(),
 			"remediation", "remove whatever occupies the output path by hand; this app deletes only the regular files it writes")
 		return reapAttemptRefused
 	}
 	if err := parent.Remove(base); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			slog.Debug("orphaned output vanished before removal", "path", logRel)
+			s.log.Debug("orphaned output vanished before removal", "path", logRel)
 			return reapAttemptVanished
 		}
-		slog.Warn("could not remove orphaned output", "path", logRel, "error", logtext.Path(err.Error()),
+		s.log.Warn("could not remove orphaned output", "path", logRel, "error", logtext.Path(err.Error()),
 			"remediation", outputPermRemediation)
 		return reapAttemptRefused
 	}
 	s.artifactGone(rel)
-	slog.Debug("removed orphaned output artifact", "path", logRel)
+	s.log.Debug("removed orphaned output artifact", "path", logRel)
 	return reapAttemptRemoved
 }

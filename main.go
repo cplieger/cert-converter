@@ -52,16 +52,17 @@ func healthyAfterScan(r *process.ScanResult) bool {
 // scanAndSetHealth runs one scan, reports its verdict to the record and the
 // metrics, and updates the health verdict. It reports whether the scan
 // finished, a scan stopped at the entry budget included, and false when
-// shutdown interrupted it or it aborted at the scan level. A scan that fails
-// once ctx has ended is a shutdown, whatever its error: the stop wins.
+// shutdown interrupted it or it aborted at the scan level. Run decides a scan a
+// stop ended, at any step: it returns no report, and nothing of it is published
+// here.
 func scanAndSetHealth(ctx context.Context, scanner *process.Scanner, reporter *obs.Reporter, st *health.Status, polling bool) bool {
 	result, err := scanner.Run(ctx)
-	if err != nil && (ctx.Err() != nil || process.IsShutdown(err)) {
+	if result == nil {
 		slog.Info("scan interrupted by shutdown", "reason", logtext.Path(err.Error()))
 		return false
 	}
-	healthy := err == nil && healthyAfterScan(&result)
-	reporter.Report(ctx, &obs.Scan{Result: result, Err: err, Polling: polling, Healthy: healthy})
+	healthy := err == nil && healthyAfterScan(result)
+	reporter.Report(ctx, &obs.Scan{Result: *result, Err: err, Polling: polling, Healthy: healthy})
 	if err != nil {
 		slog.Error("processing failed", "error", logtext.Path(err.Error()))
 	}

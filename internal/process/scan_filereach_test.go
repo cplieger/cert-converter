@@ -360,8 +360,7 @@ func TestScannerRun_refuses_a_link_put_at_output_between_scans(t *testing.T) {
 }
 
 // TestScannerRun_a_stopped_claims_read_is_no_verdict pins the flat record's
-// load under a stop: a read that fails once the stop landed logs nothing and
-// leaves the record unloaded.
+// load under a stop: the scan publishes nothing and the record stays unloaded.
 // Serial: it swaps slog.Default() and the read seam.
 func TestScannerRun_a_stopped_claims_read_is_no_verdict(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
@@ -380,20 +379,15 @@ func TestScannerRun_a_stopped_claims_read_is_no_verdict(t *testing.T) {
 	t.Cleanup(func() { readBoundedFile = prev })
 	logs := captureLogs(t)
 	scanner := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutFlat})
-	if _, err := scanner.Run(ctx); !IsShutdown(err) {
-		t.Fatalf("Run = %v, want a shutdown", err)
-	}
-	if got := logs.CountLevel(slog.LevelWarn, claimsUnreadableMsg); got != 0 {
-		t.Errorf("a stopped claims read logged %d %q WARNs, want none; log = %q", got, claimsUnreadableMsg, logs.Messages())
-	}
+	requireStopped(t, logs, scanner)(scanner.Run(ctx))
 	if scanner.claimsLoaded {
 		t.Error("a stopped claims read marked the record loaded")
 	}
 }
 
 // TestScannerRun_a_write_that_fails_during_a_stop_is_a_shutdown pins that the
-// stop wins at the write: a write whose own fault overlapped the stop logs no
-// conversion failure.
+// stop wins at the write: a write whose own fault overlapped the stop publishes
+// no conversion failure, nor any other record of the scan.
 // Serial: it swaps slog.Default() and the write seam.
 func TestScannerRun_a_write_that_fails_during_a_stop_is_a_shutdown(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
@@ -406,12 +400,8 @@ func TestScannerRun_a_write_that_fails_during_a_stop_is_a_shutdown(t *testing.T)
 	}
 	t.Cleanup(func() { writeFileInRoot = prev })
 	logs := captureLogs(t)
-	if _, err := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutMirror}).Run(ctx); !IsShutdown(err) {
-		t.Fatalf("Run = %v, want a shutdown", err)
-	}
-	if got := logs.CountLevel(slog.LevelError, conversionFailedMsg); got != 0 {
-		t.Errorf("a write that failed during a stop logged %d %q ERRORs, want none; log = %q", got, conversionFailedMsg, logs.Messages())
-	}
+	stopped := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutMirror})
+	requireStopped(t, logs, stopped)(stopped.Run(ctx))
 }
 
 // TestFileReaches_instance pins the instance over the readings: the widest grant
@@ -425,24 +415,24 @@ func TestFileReaches_instance(t *testing.T) {
 	if got := r.instance(); got == nil || got.Grant != grantACLUser || got.Files != 0 || got.First != "" {
 		t.Errorf("a probe alone = %+v, want its grant with no file", got)
 	}
-	r.set("b.pfx", groupReach)
-	r.set("c.pfx", otherReach)
-	r.set("a.pfx", otherReach)
+	r.set(testLog, "b.pfx", groupReach)
+	r.set(testLog, "c.pfx", otherReach)
+	r.set(testLog, "a.pfx", otherReach)
 	if got := r.instance(); got == nil || got.Grant != grantOther || got.First != "a.pfx" || got.Files != 3 {
 		t.Errorf("three readings = %+v, want grant other on a.pfx, 3 files", got)
 	}
-	r.set("z.pfx", unproven)
+	r.set(testLog, "z.pfx", unproven)
 	if got := r.instance(); got.Grant != grantUnproven || got.First != "z.pfx" {
 		t.Errorf("with an unproven reading = %+v, want grant unproven on z.pfx", got)
 	}
 	for _, rel := range []string{"a.pfx", "b.pfx", "c.pfx"} {
 		r.drop(rel)
 	}
-	r.set("z.pfx", nil)
+	r.set(testLog, "z.pfx", nil)
 	if got := r.instance(); got == nil || got.Files != 0 {
 		t.Errorf("every file owner-only = %+v, want the probe's prediction back", got)
 	}
-	r.set("g.pfx", groupReach)
+	r.set(testLog, "g.pfx", groupReach)
 	r.probe = otherReach
 	if got := r.instance(); got.Grant != grantOther || got.First != "" || got.Files != 1 {
 		t.Errorf("a wider probe over a group file = %+v, want the probe's grant other with 1 file", got)
@@ -486,6 +476,8 @@ func TestReportDanglingLink_logs_no_target_outside_input(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = root.Close() })
 	sw := &scanWalk{
+		log:      testLog,
+		keep:     testLog,
 		src:      &source{root: root},
 		standing: newStanding(),
 		facts:    map[string]entryFacts{"abs.crt": {linked: true}, "rel.crt": {linked: true}},
@@ -539,7 +531,7 @@ func TestScannerRun_reads_the_ownership_records_reach_at_load(t *testing.T) {
 
 // TestScannerRun_a_refused_write_during_a_stop_is_no_standing_condition pins the
 // stop at the health-neutral write refusal: a refused rewrite of a prior that
-// could not be read logs no unwritable-artifact WARN once the stop landed.
+// could not be read publishes no unwritable-artifact WARN once the stop landed.
 // Serial: it swaps slog.Default() and the read and write seams.
 func TestScannerRun_a_refused_write_during_a_stop_is_no_standing_condition(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
@@ -557,16 +549,13 @@ func TestScannerRun_a_refused_write_during_a_stop_is_no_standing_condition(t *te
 	}
 	t.Cleanup(func() { writeFileInRoot = prevWrite })
 	logs := captureLogs(t)
-	if _, err := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutMirror}).Run(ctx); !IsShutdown(err) {
-		t.Fatalf("Run = %v, want a shutdown", err)
-	}
-	if got := logs.CountLevel(slog.LevelWarn, unreplaceableArtifactMsg); got != 0 {
-		t.Errorf("a refused write during a stop logged %d %q WARNs, want none; log = %q", got, unreplaceableArtifactMsg, logs.Messages())
-	}
+	stopped := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutMirror})
+	requireStopped(t, logs, stopped)(stopped.Run(ctx))
 }
 
 // TestScannerRun_a_failed_record_write_during_a_stop_is_no_standing_condition pins
-// the record's write, which runs past a stop: its failure then logs no WARN.
+// the record's write, which runs past a stop: its failure then publishes no
+// WARN.
 // Serial: it swaps slog.Default() and the write seam.
 func TestScannerRun_a_failed_record_write_during_a_stop_is_no_standing_condition(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
@@ -577,14 +566,10 @@ func TestScannerRun_a_failed_record_write_during_a_stop_is_no_standing_condition
 		return syscall.EIO
 	})
 	logs := captureLogs(t)
-	if _, err := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutFlat}).Run(ctx); !IsShutdown(err) {
-		t.Fatalf("Run = %v, want a shutdown", err)
-	}
+	stopped := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutFlat})
+	requireStopped(t, logs, stopped)(stopped.Run(ctx))
 	if *writes != 1 {
 		t.Fatalf("the record was written %d times, want 1", *writes)
-	}
-	if got := logs.CountLevel(slog.LevelWarn, claimsUnwritableMsg); got != 0 {
-		t.Errorf("a record write that failed during a stop logged %d %q WARNs, want none; log = %q", got, claimsUnwritableMsg, logs.Messages())
 	}
 }
 
@@ -619,7 +604,7 @@ func TestScannerRun_an_incomplete_reach_walk_keeps_the_probe(t *testing.T) {
 }
 
 // TestScannerRun_a_stop_during_the_reach_walk_is_a_shutdown pins that a scan the
-// stop ends during its reach walk is not reported complete.
+// stop ends during its reach walk is not reported at all.
 // Serial: it swaps slog.Default() and the check seam.
 func TestScannerRun_a_stop_during_the_reach_walk_is_a_shutdown(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
@@ -642,7 +627,6 @@ func TestScannerRun_a_stop_during_the_reach_walk_is_a_shutdown(t *testing.T) {
 		return nil, nil
 	}
 	t.Cleanup(func() { checkDataFile = prev })
-	if res, err := scanner.Run(ctx); !IsShutdown(err) || res.Outcome == OutcomeComplete {
-		t.Errorf("Run with a stop during the reach walk = %v, outcome %v; want a shutdown that is not complete", err, res.Outcome)
-	}
+	logs := captureLogs(t)
+	requireStopped(t, logs, scanner)(scanner.Run(ctx))
 }

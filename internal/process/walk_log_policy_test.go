@@ -40,7 +40,7 @@ func captureLogs(t *testing.T) *capture.Recorder {
 func TestWalkLogPolicy_per_path_lines_are_debug_only(t *testing.T) {
 	t.Run("input walk unreadable sub-path", func(t *testing.T) {
 		logs := captureLogs(t)
-		sw := &scanWalk{src: &source{}, seen: map[string]struct{}{}}
+		sw := &scanWalk{log: testLog, keep: testLog, src: &source{}, seen: map[string]struct{}{}}
 
 		if err := sw.visit(t.Context(), "locked", nil, errors.New("permission denied")); err != nil {
 			t.Fatalf("visit(unreadable sub-path) = %v, want nil so the rest of the tree is still walked", err)
@@ -237,7 +237,7 @@ func TestOutputWalkVisit_an_unreadable_path_vetoes_the_reap(t *testing.T) {
 		t.Fatalf("setup: WriteFile: %v", err)
 	}
 	logs := captureLogs(t)
-	w := &outputWalk{formats: outputpolicy.DefaultFormats()}
+	w := &outputWalk{log: testLog, formats: outputpolicy.DefaultFormats()}
 
 	if err := w.visit(t.Context(), "locked/tls.pfx", nil, errors.New("permission denied")); err != nil {
 		t.Fatalf("visit(unreadable output sub-path) = %v, want nil so the rest of the tree is still walked", err)
@@ -283,7 +283,7 @@ func TestOutputWalkVisit_a_vanished_path_does_not_veto_the_reap(t *testing.T) {
 		t.Fatalf("setup: WriteFile: %v", err)
 	}
 	logs := captureLogs(t)
-	w := &outputWalk{formats: outputpolicy.DefaultFormats()}
+	w := &outputWalk{log: testLog, formats: outputpolicy.DefaultFormats()}
 
 	if err := w.visit(t.Context(), "example.com/tls.pfx", nil, fs.ErrNotExist); err != nil {
 		t.Fatalf("visit(vanished output path) = %v, want nil so the rest of the tree is still walked", err)
@@ -333,7 +333,7 @@ func TestOutputWalkVisit_stops_the_orphan_walk_once_the_scan_is_cancelled(t *tes
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	w := &outputWalk{formats: outputpolicy.DefaultFormats()}
+	w := &outputWalk{log: testLog, formats: outputpolicy.DefaultFormats()}
 
 	err := w.visit(ctx, "live.pfx", dirEntryOf(t, bundle), nil)
 
@@ -368,45 +368,28 @@ func TestWalkLogPolicy_quiet_when_nothing_is_wrong(t *testing.T) {
 	}
 }
 
-// TestLogIncompleteInputEnumeration_quiet_arms pins which reason for skipping orphan
-// reconciliation stays at DEBUG and which reaches the operator.
-//
-// The default-level line here is an alert-worthy WARN whose remediation points at the
-// /input mount, so the one arm that must NOT reach it is the contract: a shutdown, since
-// every graceful container stop lands mid-scan sooner or later, and the alert would fire
-// with a diagnosis the operator cannot act on. The second case is the converse: a
-// genuinely incomplete enumeration must still reach WARN with its hint.
+// TestLogIncompleteInputEnumeration_warns_with_the_mount_remediation pins that an
+// incomplete enumeration reaches WARN with its hint and disables orphan removal.
+// A stop's own incomplete walk is never logged: Run publishes nothing of a
+// stopped scan (TestScannerRun_a_stopped_scan_publishes_nothing).
 //
 // Runs serially: it swaps slog.Default().
-func TestLogIncompleteInputEnumeration_quiet_arms(t *testing.T) {
+func TestLogIncompleteInputEnumeration_warns_with_the_mount_remediation(t *testing.T) {
 	const mountWarn = "orphan removal is disabled for this scan: this scan cannot prove any /output artifact is orphaned"
-
-	t.Run("a shutdown is not an operator-actionable incomplete enumeration", func(t *testing.T) {
-		logs := captureLogs(t)
-		logIncompleteInputEnumeration(&reapContext{shutdown: true})
-		const dbg = "skipping orphan reconciliation; scan cancelled during shutdown"
-		if got := logs.CountLevel(slog.LevelWarn, ""); got != 0 {
-			t.Fatalf("logIncompleteInputEnumeration(shutdown) logged %d WARN records, want 0: a container"+
-				" stop must not raise the /input-mount warning: %q", got, logs.Messages())
-		}
-		if got := logs.CountLevel(slog.LevelDebug, dbg); got != 1 {
-			t.Errorf("logIncompleteInputEnumeration(shutdown) logged %q at DEBUG %d times, want exactly 1: %q",
-				dbg, got, logs.Messages())
-		}
-	})
-
-	t.Run("a genuinely incomplete walk warns with the mount remediation", func(t *testing.T) {
-		logs := captureLogs(t)
-		logIncompleteInputEnumeration(&reapContext{result: ScanResult{Total: 2, Unreadable: 1}, walkCompleted: true})
-		if got := logs.CountLevel(slog.LevelWarn, mountWarn); got != 1 {
-			t.Fatalf("logIncompleteInputEnumeration(unreadable path) logged %q, want %q once at WARN",
-				logs.Messages(), mountWarn)
-		}
-		if _, ok := logs.AttrValue(mountWarn, "remediation"); !ok {
-			t.Errorf("logIncompleteInputEnumeration(unreadable path) logged %q with no remediation hint: it is"+
-				" the only line the operator sees", logs.Messages())
-		}
-	})
+	logs := captureLogs(t)
+	rp := &reaper{out: &store{log: testLog, keep: testLog}}
+	rp.logIncompleteInputEnumeration(&reapContext{result: ScanResult{Total: 2, Unreadable: 1}, walkCompleted: true})
+	if got := logs.CountLevel(slog.LevelWarn, mountWarn); got != 1 {
+		t.Fatalf("logIncompleteInputEnumeration(unreadable path) logged %q, want %q once at WARN",
+			logs.Messages(), mountWarn)
+	}
+	if _, ok := logs.AttrValue(mountWarn, "remediation"); !ok {
+		t.Errorf("logIncompleteInputEnumeration(unreadable path) logged %q with no remediation hint: it is"+
+			" the only line the operator sees", logs.Messages())
+	}
+	if !rp.out.reapDisabled {
+		t.Error("an incomplete enumeration left orphan removal enabled")
+	}
 }
 
 // TestStoreListOutputs_stops_at_the_output_entry_budget pins the /output entry budget's

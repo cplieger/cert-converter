@@ -130,19 +130,20 @@ func (s *standing) record(key standingKey, n int, state string, sources []string
 }
 
 // track reports a count condition: a positive n is reported, and a zero n
-// clears it when the scan's evidence can prove it gone (canClear).
-func (s *standing) track(key standingKey, n int, canClear bool) bool {
+// clears it, logged to log, when the scan's evidence can prove it gone
+// (canClear).
+func (s *standing) track(log *slog.Logger, key standingKey, n int, canClear bool) bool {
 	if n > 0 {
 		return s.report(key, n)
 	}
 	if canClear {
-		s.clear(key)
+		s.clear(log, key)
 	}
 	return false
 }
 
-// clear ends key, logging how long it held, when it was standing.
-func (s *standing) clear(key standingKey) {
+// clear ends key, logging how long it held to log, when it was standing.
+func (s *standing) clear(log *slog.Logger, key standingKey) {
 	if s == nil {
 		return
 	}
@@ -156,13 +157,13 @@ func (s *standing) clear(key standingKey) {
 		attrs = append(attrs, cmp.Or(subjectAttr[key.kind], "path"), logtext.Path(key.subject))
 	}
 	attrs = append(attrs, "lasted", standingClock().Sub(held.since).Round(time.Second).String())
-	slog.Info(standingClearedMsg, attrs...)
+	log.Info(standingClearedMsg, attrs...)
 }
 
 // clearUnseen ends every condition of kind this scan did not report and whose
 // subject or sources it reached: silence about a subject the scan never reached
 // proves nothing. Only a scan that ran to the end may call it.
-func (s *standing) clearUnseen(kind string, quiet bool, reached func(subject string, sources []string) bool) {
+func (s *standing) clearUnseen(log *slog.Logger, kind string, quiet bool, reached func(subject string, sources []string) bool) {
 	if s == nil {
 		return
 	}
@@ -174,7 +175,7 @@ func (s *standing) clearUnseen(kind string, quiet bool, reached func(subject str
 			delete(s.conditions, key)
 			continue
 		}
-		s.clear(key)
+		s.clear(log, key)
 	}
 }
 

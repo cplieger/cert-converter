@@ -159,7 +159,7 @@ func abortedRun(t *testing.T, s *Scanner, in string) ScanResult {
 	if err == nil || res.Outcome != OutcomeAborted {
 		t.Fatalf("Run(/input missing) = (%+v, %v), want outcome aborted and the open error", res, err)
 	}
-	return res
+	return *res
 }
 
 // TestScannerRun_keeps_unproven_conditions_on_an_incomplete_scan pins that a
@@ -267,7 +267,7 @@ func TestScannerRun_keeps_unproven_conditions_on_an_incomplete_scan(t *testing.T
 		if err != nil || res.Outcome != OutcomeBudgetStopped {
 			t.Fatalf("Run(budget 2) = (%+v, %v), want a budget stop", res, err)
 		}
-		return res
+		return *res
 	}
 	threePairs := func(t *testing.T, blocked string) (in, out string) {
 		t.Helper()

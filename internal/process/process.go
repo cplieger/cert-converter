@@ -285,9 +285,10 @@ func New(opts *Options) *Scanner {
 		sources:      make(map[string]sourceFact),
 		fileReach:    &fileReaches{probe: normalized.ProbeReach},
 	}
-	// The start probe's prediction is logged now, so its warning does not wait for
-	// a first scan that may be long or never open /output.
-	s.reportFileReach(false, false)
+	// The start probe's prediction is logged now, to the process logger, so its
+	// warning does not wait for a first scan that may be long or never open
+	// /output.
+	s.reportFileReach(slog.Default(), false)
 	return s
 }
 
@@ -319,10 +320,73 @@ func (s *Scanner) openScanRoots() (input, output *os.Root, err error) {
 	return input, output, nil
 }
 
-// Run walks the configured input root, converts each selected source into the
-// configured output formats, and returns per-source counts plus any walk-level
-// error.
-func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
+// Run converts the /input sources into the configured formats and returns the
+// scan's report and any walk-level error; a stop at the /input entry budget is
+// a report with no error. Once the report is prepared, ctx decides: a scan its
+// stop ended returns no report and the stop's error, changes no reported state
+// (publishedReport) and logs only its completed removals' audits, while the
+// work it did stays done.
+func (s *Scanner) Run(ctx context.Context) (*ScanResult, error) {
+	held := newScanLog(slog.Default().Handler())
+	saved := s.saveReport()
+	decided := false
+	defer func() {
+		// A panic publishes nothing but the audits.
+		if !decided {
+			s.restoreReport(&saved)
+			held.discard()
+		}
+	}()
+	result, err := s.scan(ctx, held)
+	decided = true
+	if stop := ctx.Err(); stop != nil {
+		s.restoreReport(&saved)
+		held.discard()
+		return nil, stop
+	}
+	held.publish()
+	if errors.Is(err, errScanBudgetExceeded) {
+		return &result, nil
+	}
+	return &result, err
+}
+
+// publishedReport is what a scan publishes beside its result: the standing
+// conditions, the source facts, the report an incomplete scan carries, the
+// sweep's verdict and the start probe's prediction. Run keeps the one before a
+// scan and puts it back when it does not publish the scan.
+type publishedReport struct {
+	conditions      map[standingKey]standingSince
+	sources         map[string]sourceFact
+	probe           *filesafe.Reach
+	last            ScanResult
+	cleanupDegraded bool
+}
+
+// saveReport copies the published report. The maps' values are replaced whole,
+// never written in place, so a shallow copy of each map is the report.
+func (s *Scanner) saveReport() publishedReport {
+	return publishedReport{
+		conditions:      maps.Clone(s.standing.conditions),
+		sources:         maps.Clone(s.sources),
+		probe:           s.fileReach.probe,
+		last:            s.lastReported,
+		cleanupDegraded: s.cleanupDegraded,
+	}
+}
+
+// restoreReport puts back the report saveReport copied.
+func (s *Scanner) restoreReport(r *publishedReport) {
+	s.standing.conditions = r.conditions
+	clear(s.standing.seen)
+	s.sources = r.sources
+	s.fileReach.probe = r.probe
+	s.lastReported = r.last
+	s.cleanupDegraded = r.cleanupDegraded
+}
+
+// scan is one Run's work and the report it prepares; its records go to held.
+func (s *Scanner) scan(ctx context.Context, held *scanLog) (ScanResult, error) {
 	s.standing.beginScan()
 	inHandle, outHandle, err := s.openScanRoots()
 	if err != nil {
@@ -340,14 +404,15 @@ func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 	if s.opts.FormatsExplicit {
 		cleanupFormats = outputpolicy.Formats{PFX: true, PEM: true}
 	}
-	out := &store{root: outHandle, reach: s.fileReach, maxEntries: s.opts.MaxScanEntries, formats: cleanupFormats}
+	out := &store{
+		root: outHandle, reach: s.fileReach, maxEntries: s.opts.MaxScanEntries, formats: cleanupFormats,
+		log: held.log, keep: held.keep, audit: held.audit,
+	}
 	if now := sweepClock(); s.lastSweep.IsZero() || now.Sub(s.lastSweep) >= staleTempAge {
 		// A temp is only a candidate once it is staleTempAge old, so sweeping more
 		// often than that re-walks the whole output tree to find nothing new.
 		s.lastSweep = now
-		if degraded, swept := out.sweepStaleTemps(ctx); swept {
-			s.cleanupDegraded = degraded
-		}
+		s.cleanupDegraded = out.sweepStaleTemps(ctx)
 	}
 
 	flat := s.opts.Layout == outputpolicy.LayoutFlat
@@ -358,6 +423,8 @@ func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 	sw := &scanWalk{
 		src:                &source{root: inHandle, secrets: s.opts.SecretFiles},
 		out:                out,
+		log:                held.log,
+		keep:               held.keep,
 		observations:       s.observations,
 		standing:           s.standing,
 		claims:             s.claims,
@@ -391,8 +458,6 @@ func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 	if flat {
 		s.persistClaims(ctx, out)
 	}
-	// A tree over the entry budget is REPORTED, not failed.
-	budgetExceeded := errors.Is(walkErr, errScanBudgetExceeded)
 
 	result := countResults(sw.results, sw.unreadable, sw.unresolved, sw.vanished)
 	result.Collided += sw.contested
@@ -404,7 +469,6 @@ func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 		// carries the per-entry statusUnreadable count.
 		result:        result,
 		walkCompleted: walkErr == nil,
-		shutdown:      walkErr != nil && IsShutdown(walkErr),
 		// The observation log's ceiling can force it to drop the "this pair was once
 		// read whole" evidence noteMissingKey depends on, and the loss is silent at the
 		// point of use: a key that goes missing afterwards is classified as an ordinary
@@ -433,33 +497,18 @@ func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 	}
 	removed, reconcileErr := rp.reconcile(ctx, sw.expected, &rc)
 	result.Removed = removed
-	// A shutdown that arrives after the input walk completed cancels reconciliation
-	// instead, and that scan is NOT complete: without folding the error in, the
-	// caller would log "scan complete" and mark the container healthy on a scan that
-	// stopped halfway through the output tree.
+	// A reconcile that failed after a complete input walk is the scan's error: the
+	// output pass did not finish.
 	if walkErr == nil {
 		walkErr = reconcileErr
 	}
-	// After the reconcile, so a file it removed is not read again.
-	walkErr = readReaches(ctx, out, walkErr)
-
-	s.reportVerdict(&result, out, sw, walkErr)
-	if budgetExceeded {
-		return result, nil
-	}
-	return result, walkErr
-}
-
-// readReaches runs the scan's reach walk unless the stop has landed, and ends a
-// scan the stop ended during it as a shutdown: walkErr, else ctx's error.
-func readReaches(ctx context.Context, out *store, walkErr error) error {
+	// After the reconcile, so a file it removed is not read again. A stop that
+	// has landed skips the walk: Run publishes nothing then.
 	if ctx.Err() == nil {
 		out.readFoundReaches(ctx)
 	}
-	if walkErr != nil {
-		return walkErr
-	}
-	return ctx.Err()
+	s.reportVerdict(&result, out, sw, walkErr)
+	return result, walkErr
 }
 
 // reportVerdict derives the scan's verdicts from what the walk, the reaper and
@@ -479,26 +528,26 @@ func (s *Scanner) reportVerdict(result *ScanResult, out *store, sw *scanWalk, wa
 		result.NoSources = coverage == coverageNoSource || coverage == coverageAllOrphan
 		result.AllExcluded = coverage == coverageAllExcluded
 	}
-	logInputCoverageWarnings(s.standing, result, walkErr, wholeTree)
+	logInputCoverageWarnings(out.keep, s.standing, result, walkErr, wholeTree)
 	s.mergeSources(sw, out, walkErr)
 	result.Sources = s.sourceStates()
 	if !wholeTree {
 		result.carryUnproven(&s.lastReported, enumerated)
 	}
+	result.FileReach = s.reportFileReach(out.log, walkErr == nil && out.reachComplete)
 	s.lastReported = *result
-	result.FileReach = s.reportFileReach(walkErr == nil && out.reachComplete, walkErr != nil && IsShutdown(walkErr))
 	if walkErr != nil {
 		return
 	}
 	inputReached := func(subject string, _ []string) bool { return sw.reach.input(subject) }
 	judged := func(subject string, _ []string) bool { return sw.reach.judged(subject) }
-	s.standing.clearUnseen(condUnresolvedSymlink, false, judged)
-	s.standing.clearUnseen(condDanglingSource, false, judged)
+	s.standing.clearUnseen(out.log, condUnresolvedSymlink, false, judged)
+	s.standing.clearUnseen(out.log, condDanglingSource, false, judged)
 	// The aggregate unreadable_paths condition reports the clear; its per-path
 	// detail goes quietly.
-	s.standing.clearUnseen(condUnreadablePath, true, inputReached)
-	s.standing.clearUnseen(condConversionFailed, false, inputReached)
-	s.standing.clearUnseen(condUnwritable, false, func(subject string, sources []string) bool {
+	s.standing.clearUnseen(out.log, condUnreadablePath, true, inputReached)
+	s.standing.clearUnseen(out.log, condConversionFailed, false, inputReached)
+	s.standing.clearUnseen(out.log, condUnwritable, false, func(subject string, sources []string) bool {
 		return wholeTree || sw.reach.output(subject) || sw.gone(sources)
 	})
 }
@@ -518,9 +567,12 @@ func outcomeOf(walkErr error) Outcome {
 // scanWalk carries the read-only conversion parameters and mutable accounting
 // for one Scanner.Run input-tree walk.
 type scanWalk struct {
-	src  *source
-	out  *store
-	seen map[string]struct{}
+	src *source
+	out *store
+	// log and keep hold this scan's detail and its scan-wide and one-shot records
+	// until Run decides (scanLog).
+	log, keep *slog.Logger
+	seen      map[string]struct{}
 	// expected is every artifact path the enabled formats derive from the sources
 	// this walk saw, registered at enumeration time so a source whose conversion
 	// later fails still protects its artifacts from the orphan reaper.
@@ -579,7 +631,7 @@ func (sw *scanWalk) visit(ctx context.Context, rel string, d fs.DirEntry, err er
 	}
 	// First, so neither the error arms nor the budget WARN below name it.
 	if sw.src.secrets.Holds(rel) {
-		slog.Debug(layout.SecretSkipMsg)
+		sw.log.Debug(layout.SecretSkipMsg)
 		return nil
 	}
 	if err != nil {
@@ -590,11 +642,11 @@ func (sw *scanWalk) visit(ctx context.Context, rel string, d fs.DirEntry, err er
 		// An ENOENT below the root is the WALK's half of the renewal race the
 		// read side classifies as statusVanished.
 		if errors.Is(err, fs.ErrNotExist) {
-			slog.Debug("skipping path that vanished during the scan", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
+			sw.log.Debug("skipping path that vanished during the scan", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
 			sw.vanished++
 			return nil
 		}
-		slog.Debug("skipping unreadable path", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
+		sw.log.Debug("skipping unreadable path", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
 		sw.unreadable++
 		return nil
 	}
@@ -602,7 +654,7 @@ func (sw *scanWalk) visit(ctx context.Context, rel string, d fs.DirEntry, err er
 	// so the budget bounds the walk's own state rather than trailing it.
 	if !sw.budget.Charge() {
 		sw.reach.stop(rel)
-		slog.Warn(scanBudgetMsg,
+		sw.keep.Warn(scanBudgetMsg,
 			"path", logtext.Path(rel), "entries", sw.budget.Count(), "limit", sw.budget.Max(),
 			"remediation", scanbudget.InputRemediation)
 		return fmt.Errorf("%w: stopped at %d entries", errScanBudgetExceeded, sw.budget.Count())
@@ -699,7 +751,7 @@ func (sw *scanWalk) claimMismatched(rel, at string) {
 	if at != rel {
 		attrs = append(attrs, "source", logtext.Path(rel))
 	}
-	slog.Log(context.Background(), level, mismatchMsg, append(attrs, "remediation", "replace it with a regular file")...)
+	sw.log.Log(context.Background(), level, mismatchMsg, append(attrs, "remediation", "replace it with a regular file")...)
 	if sw.unproven == nil {
 		sw.unproven = make(map[string]struct{})
 	}
@@ -739,7 +791,7 @@ func (sw *scanWalk) reportDanglingLink(rel string) {
 	if target, err := sw.src.root.Readlink(rel); err == nil && pathinside.IsLocalName(target) {
 		attrs = append(attrs, "target", logtext.Path(target))
 	}
-	slog.Log(context.Background(), level, danglingSourceMsg,
+	sw.log.Log(context.Background(), level, danglingSourceMsg,
 		append(attrs, "remediation", danglingSourceRemediation)...)
 }
 
@@ -761,7 +813,7 @@ func (sw *scanWalk) ignoreDisabledBundle(rel string) bool {
 		return false
 	}
 	sw.ignored++
-	slog.Debug("skipping bundle: PFX input is not enabled",
+	sw.log.Debug("skipping bundle: PFX input is not enabled",
 		"path", logtext.Path(rel),
 		"remediation", "set INPUT_PFX_PASSWORD or point INPUT_PFX_PASSWORD_FILE at a secret")
 	return true
@@ -778,7 +830,7 @@ func (sw *scanWalk) excludeSource(rel string) bool {
 		return false
 	}
 	sw.resolve(rel, statusExcluded)
-	slog.Debug("skipping excluded source", "path", logtext.Path(rel),
+	sw.log.Debug("skipping excluded source", "path", logtext.Path(rel),
 		"remediation", "remove the path from INPUT_EXCLUDE_PATHS to convert it again")
 	return true
 }
@@ -799,8 +851,7 @@ func (sw *scanWalk) processSource(ctx context.Context, rel string) (conversionSt
 	outcome := convertSource(ctx, rel)
 	sw.reach.noteSource(rel, outcome, artifacts)
 	sw.resolve(rel, outcome)
-	// A cancellation during conversion already became a per-source outcome, but
-	// the walk itself must still stop so the scan is never reported complete.
+	// Once a stop has landed, returning it ends the processing of further sources.
 	return outcome, ctx.Err()
 }
 
@@ -1000,14 +1051,14 @@ func (sw *scanWalk) recordCollisions(ctx context.Context, ledgers []stemLedger) 
 		ledger := &ledgers[i]
 		key := standingKey{kind: condCollision, subject: ledger.stem}
 		if !ledger.stands() {
-			sw.standing.clear(key)
+			sw.standing.clear(sw.log, key)
 			continue
 		}
 		members := ledger.members()
 		if !sw.standing.report(key, len(members)) {
-			slog.Debug(collisionMsg, "output_stem", logtext.Path(ledger.stem), "count", len(members))
+			sw.log.Debug(collisionMsg, "output_stem", logtext.Path(ledger.stem), "count", len(members))
 		} else {
-			slog.Error(collisionMsg,
+			sw.log.Error(collisionMsg,
 				attrCondition, condCollision, "output_stem", logtext.Path(ledger.stem),
 				"count", len(members),
 				"sources", logtext.CapJoin(members, logtext.MaxAttrBytes),
@@ -1092,7 +1143,7 @@ func (sw *scanWalk) reportUnresolvedLink(rel string) {
 	if err := sw.facts[rel].err; err != nil {
 		attrs = append(attrs, "error", logtext.Path(err.Error()))
 	}
-	slog.Log(context.Background(), level, unresolvedLinkMsg,
+	sw.log.Log(context.Background(), level, unresolvedLinkMsg,
 		append(attrs, "remediation", "mount that certificate path into /input directly instead of linking to it, or fix the permissions on the link target")...)
 }
 
@@ -1166,7 +1217,7 @@ func (sw *scanWalk) noteUnwalkableSymlink(rel string, d fs.DirEntry) {
 		sw.unresolved++
 		sw.reportUnresolvedLink(rel)
 	case verdictAlias:
-		slog.Debug("skipping symlinked directory; its target is walked directly", "path", logtext.Path(rel))
+		sw.log.Debug("skipping symlinked directory; its target is walked directly", "path", logtext.Path(rel))
 	default:
 	}
 }
@@ -1176,7 +1227,7 @@ func (sw *scanWalk) noteUnwalkableSymlink(rel string, d fs.DirEntry) {
 func (sw *scanWalk) bundleShadowed(rel string) bool {
 	for _, sibling := range layout.ShadowingSiblings(rel) {
 		if sw.siblingOutranks(sibling) {
-			return noteShadowedBundle(rel, sibling)
+			return sw.noteShadowedBundle(rel, sibling)
 		}
 	}
 	return false
@@ -1201,8 +1252,8 @@ func (sw *scanWalk) siblingOutranks(sibling string) bool {
 	return judgeFacts(sw.leaf(layout.KeyFor(sibling)), roleFile) != verdictAbsent
 }
 
-func noteShadowedBundle(rel, sibling string) bool {
-	slog.Debug("skipping bundle: a sibling source with the same stem takes precedence",
+func (sw *scanWalk) noteShadowedBundle(rel, sibling string) bool {
+	sw.log.Debug("skipping bundle: a sibling source with the same stem takes precedence",
 		"path", logtext.Path(rel), "sibling", logtext.Path(sibling))
 	return true
 }
@@ -1225,7 +1276,9 @@ func (sw *scanWalk) registerExpected(rel string) []string {
 // summary counts alone cannot distinguish from a healthy steady state. Each is a
 // standing condition, logged when it appears, changes or clears. wholeTree is
 // whether the scan read every /input path, the proof a whole-tree claim needs.
-func logInputCoverageWarnings(st *standing, result *ScanResult, walkErr error, wholeTree bool) {
+// log is the scan's keep logger: each record here is one aggregate for the
+// scan, and only a complete scan makes a claim about the whole tree.
+func logInputCoverageWarnings(log *slog.Logger, st *standing, result *ScanResult, walkErr error, wholeTree bool) {
 	budgetStopped := errors.Is(walkErr, errScanBudgetExceeded)
 	if walkErr != nil && !budgetStopped {
 		return
@@ -1234,8 +1287,8 @@ func logInputCoverageWarnings(st *standing, result *ScanResult, walkErr error, w
 	// complete enumeration; a claim about the paths this scan read does not. Only a
 	// complete scan can prove a condition gone.
 	complete := walkErr == nil && wholeTree
-	if st.track(standingKey{kind: condUnreadablePaths}, result.Unreadable, walkErr == nil) {
-		slog.Warn("some /input paths were unreadable and were skipped; health is unaffected unless a skipped path had a standing conversion failure",
+	if st.track(log, standingKey{kind: condUnreadablePaths}, result.Unreadable, walkErr == nil) {
+		log.Warn("some /input paths were unreadable and were skipped; health is unaffected unless a skipped path had a standing conversion failure",
 			attrCondition, condUnreadablePaths, "unreadable", result.Unreadable,
 			// inputPermRemediation, not a permission-only hint of its own: the count
 			// aggregates every unreadable shape this package classifies, and only some
@@ -1245,13 +1298,13 @@ func logInputCoverageWarnings(st *standing, result *ScanResult, walkErr error, w
 	orphans := result.Orphan
 	if complete {
 		coverage := wholeTreeCoverageOf(result)
-		logWholeTreeCoverage(st, result, coverage)
+		logWholeTreeCoverage(log, st, result, coverage)
 		if coverage != coveragePartialOrphan {
 			orphans = 0
 		}
 	}
-	if st.track(standingKey{kind: condOrphanCertificates}, orphans, complete) {
-		slog.Warn("some PEM certificates under the input root are missing their sibling .key; those files do not form PEM sources",
+	if st.track(log, standingKey{kind: condOrphanCertificates}, orphans, complete) {
+		log.Warn("some PEM certificates under the input root are missing their sibling .key; those files do not form PEM sources",
 			attrCondition, condOrphanCertificates, "orphan", result.Orphan, "total", result.Total,
 			"remediation", "name each private key <name>.key beside its <name>.crt, provide a PFX/P12 bundle with the same stem, or remove the orphan certificate")
 	}
@@ -1291,24 +1344,24 @@ func wholeTreeCoverageOf(result *ScanResult) treeCoverage {
 // logWholeTreeCoverage tracks the outcomes only a COMPLETE enumeration can
 // claim: a tree whose every source is excluded, one holding no source, and one
 // where every PEM certificate lacks its sibling key.
-func logWholeTreeCoverage(st *standing, result *ScanResult, coverage treeCoverage) {
+func logWholeTreeCoverage(log *slog.Logger, st *standing, result *ScanResult, coverage treeCoverage) {
 	if coverage == coverageIgnoredOnly {
-		slog.Debug("PFX/P12 files were ignored because bundle input is not enabled",
+		log.Debug("PFX/P12 files were ignored because bundle input is not enabled",
 			"ignored", result.Ignored,
 			"remediation", "set INPUT_PFX_PASSWORD to enable PFX input")
 	}
-	if st.track(standingKey{kind: condAllExcluded}, countIf(coverage == coverageAllExcluded, result.Excluded), true) {
-		slog.Warn(allExcludedMsg,
+	if st.track(log, standingKey{kind: condAllExcluded}, countIf(coverage == coverageAllExcluded, result.Excluded), true) {
+		log.Warn(allExcludedMsg,
 			attrCondition, condAllExcluded, "excluded", result.Excluded,
 			"remediation", "narrow INPUT_EXCLUDE_PATHS, or point /input at the directory holding the certificates you want converted")
 	}
-	if st.track(standingKey{kind: condNoSources}, countIf(coverage == coverageNoSource, 1), true) {
-		slog.Warn("no certificate sources found under the input root; no output artifacts are being produced",
+	if st.track(log, standingKey{kind: condNoSources}, countIf(coverage == coverageNoSource, 1), true) {
+		log.Warn("no certificate sources found under the input root; no output artifacts are being produced",
 			attrCondition, condNoSources,
 			"remediation", "check that the /input mount points at a directory containing PEM pairs or PFX/P12 bundles")
 	}
-	if st.track(standingKey{kind: condAllOrphan}, countIf(coverage == coverageAllOrphan, result.Orphan), true) {
-		slog.Warn("every PEM certificate under the input root is missing its sibling .key; no output artifacts are being produced",
+	if st.track(log, standingKey{kind: condAllOrphan}, countIf(coverage == coverageAllOrphan, result.Orphan), true) {
+		log.Warn("every PEM certificate under the input root is missing its sibling .key; no output artifacts are being produced",
 			attrCondition, condAllOrphan, "orphan", result.Orphan,
 			"remediation", "name each private key <name>.key beside its <name>.crt, provide a PFX/P12 bundle instead, or remove the orphan certificate")
 	}
@@ -1322,21 +1375,10 @@ func countIf(holds bool, n int) int {
 	return 0
 }
 
-// IsShutdown reports whether err is the process shutting down (context
-// cancellation or a deadline) rather than an operator-actionable failure.
-func IsShutdown(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-}
-
 // failEntry records one per-entry failure: it logs the failure and returns the
 // failed status for the caller to propagate.
-func failEntry(logPath, msg string, err error, extra ...any) conversionStatus {
-	attrs := failureAttrs(logPath, err, extra)
-	if IsShutdown(err) {
-		slog.Debug(msg+" (shutdown)", attrs...)
-	} else {
-		slog.Error(msg, attrs...)
-	}
+func failEntry(log *slog.Logger, logPath, msg string, err error) conversionStatus {
+	log.Error(msg, failureAttrs(logPath, err, nil)...)
 	return statusFailed
 }
 
@@ -1351,9 +1393,6 @@ const conversionFailedMsg = "conversion failed"
 // by cause, a stable description of what failed: ERROR when the failure is new or
 // its cause changed, Debug while it holds.
 func (sw *scanWalk) failSource(rel, cause string, err error, extra ...any) conversionStatus {
-	if IsShutdown(err) {
-		return failEntry(rel, conversionFailedMsg, err, extra...)
-	}
 	news, decided := sw.failed[rel]
 	if !decided {
 		news = sw.standing.reportState(standingKey{kind: condConversionFailed, subject: rel}, 1, cause)
@@ -1366,7 +1405,7 @@ func (sw *scanWalk) failSource(rel, cause string, err error, extra ...any) conve
 	if news {
 		level = slog.LevelError
 	}
-	slog.Log(context.Background(), level, conversionFailedMsg,
+	sw.log.Log(context.Background(), level, conversionFailedMsg,
 		append([]any{attrCondition, condConversionFailed}, failureAttrs(rel, err, extra)...)...)
 	return statusFailed
 }
@@ -1463,7 +1502,7 @@ func observationSignature(input [sha256.Size]byte, observations []convert.Observ
 
 // note records the pair's signature and emits its observations when that
 // signature differs from the last one observed for that path.
-func (o *observationLog) note(rel string, fp [sha256.Size]byte, obs []convert.Observation) {
+func (o *observationLog) note(log *slog.Logger, rel string, fp [sha256.Size]byte, obs []convert.Observation) {
 	current := observationSignature(fp, obs)
 	previous, ok := o.seen[rel]
 	// markWhole first: it protects rel in activeWhole and reserves the wholeness half it
@@ -1472,7 +1511,7 @@ func (o *observationLog) note(rel string, fp [sha256.Size]byte, obs []convert.Ob
 	o.reserveSeen(rel)
 	o.seen[rel] = current
 	if !ok || previous != current {
-		logConversionObservations(rel, obs)
+		logConversionObservations(log, rel, obs)
 	}
 }
 
@@ -1585,7 +1624,7 @@ func (sw *scanWalk) readPair(ctx context.Context, rel, keyRel string) (pairInput
 		return pairInputs{}, sw.noteMissingKey(rel, keyRel)
 	case verdictUnproven:
 		level, attrs := sw.standing.reportPath(condUnreadablePath, keyRel)
-		slog.Log(context.Background(), level, "skipping cert: cannot stat sibling key",
+		sw.log.Log(context.Background(), level, "skipping cert: cannot stat sibling key",
 			append(attrs, "source", logtext.Path(rel),
 				"error", logtext.Path(key.err.Error()), "remediation", inputPermRemediation)...)
 		return pairInputs{}, statusUnreadable
@@ -1612,32 +1651,26 @@ func (sw *scanWalk) noteMissingKey(rel, keyRel string) conversionStatus {
 		// Byte-identical to the read side's vanish line for the same condition on the
 		// same pair, so an operator correlating one renewal does not meet two
 		// vocabularies for it.
-		slog.Debug("skipping cert: private key vanished during the scan", "path", logtext.Path(rel))
+		sw.log.Debug("skipping cert: private key vanished during the scan", "path", logtext.Path(rel))
 		return statusVanished
 	}
 	// A genuine orphan: the certificate has no sibling key at all.
-	slog.Debug("skipping cert without matching key", "path", logtext.Path(rel))
+	sw.log.Debug("skipping cert without matching key", "path", logtext.Path(rel))
 	return statusOrphan
 }
 
 // noteUnreadableInput logs a failed read of an /input file and returns the outcome it
 // diagnosed, so the classification and its diagnostic cannot drift apart.
 func (sw *scanWalk) noteUnreadableInput(logRel, inputRel, what string, err error) conversionStatus {
-	if IsShutdown(err) {
-		// A cancelled read is the shutdown itself, not an unreadable path: the Warn
-		// below would tell a reader a mount that is fine needs fixing.
-		slog.Debug("skipping cert: "+what+" read interrupted by shutdown", "path", logtext.Path(logRel), "error", logtext.Path(err.Error()))
-		return statusUnreadable
-	}
 	if errors.Is(err, fs.ErrNotExist) && sw.src.pathVanished(inputRel) {
-		slog.Debug("skipping cert: "+what+" vanished during the scan", "path", logtext.Path(logRel), "error", logtext.Path(err.Error()))
+		sw.log.Debug("skipping cert: "+what+" vanished during the scan", "path", logtext.Path(logRel), "error", logtext.Path(err.Error()))
 		return statusVanished
 	}
 	level, attrs := sw.standing.reportPath(condUnreadablePath, inputRel)
 	if logRel != inputRel {
 		attrs = append(attrs, "source", logtext.Path(logRel))
 	}
-	slog.Log(context.Background(), level, "skipping cert: cannot read "+what,
+	sw.log.Log(context.Background(), level, "skipping cert: cannot read "+what,
 		append(attrs, "error", logtext.Path(err.Error()), "remediation", inputPermRemediation)...)
 	return statusUnreadable
 }
@@ -1745,28 +1778,27 @@ func (sw *scanWalk) emit(ctx context.Context, rel string, em *emission) conversi
 		}
 	}
 	outcome := foldStatuses(statuses)
-	// The stop wins: a refusal that overlapped it is no partial publication.
-	if outcome == statusFailed && !slices.Contains(statuses, statusFailed) && ctx.Err() == nil {
+	if outcome == statusFailed && !slices.Contains(statuses, statusFailed) {
 		sw.failSource(rel, errPartialPublication.Error(), errPartialPublication)
 	}
 	switch outcome {
 	case statusFailed:
 		if sw.failed[rel] {
-			logConversionObservations(rel, em.observations)
+			logConversionObservations(sw.keep, rel, em.observations)
 		}
 	case statusUnwritable:
 		// An artifact on disk this app never proved wrong, behind a refusal no
 		// restart clears: re-analysed every scan for as long as the operator
 		// leaves /output as it is.
-		sw.observations.note(rel, em.fingerprint, em.observations)
+		sw.observations.note(sw.keep, rel, em.fingerprint, em.observations)
 	case statusConverted:
-		logConversionObservations(rel, em.observations)
+		logConversionObservations(sw.keep, rel, em.observations)
 		sw.observations.record(rel, em.fingerprint, em.observations)
 	default:
 		// observationLog.note owns the once-per-change rule for a semantically
 		// equivalent input edit that leaves every artifact on disk unchanged.
-		sw.observations.note(rel, em.fingerprint, em.observations)
-		slog.Debug("skipping unchanged source", "path", logtext.Path(rel))
+		sw.observations.note(sw.keep, rel, em.fingerprint, em.observations)
+		sw.log.Debug("skipping unchanged source", "path", logtext.Path(rel))
 	}
 	return outcome
 }
@@ -1811,12 +1843,12 @@ func (sw *scanWalk) emitPFX(ctx context.Context, rel, pfxRel string, em *emissio
 		// A cancellation, and nothing else: inspect resolves every other
 		// question about the bytes on disk into contentUnverified or
 		// contentVerifiedStale itself.
-		return failEntry(rel, "failed to inspect existing pfx", err)
+		return failEntry(sw.log, rel, "failed to inspect existing pfx", err)
 	}
 	if state.upToDate() {
 		return statusUnchanged
 	}
-	slog.Debug("converting source", "path", logtext.Path(rel), "output_path", logtext.Path(pfxRel))
+	sw.log.Debug("converting source", "path", logtext.Path(rel), "output_path", logtext.Path(pfxRel))
 	pfxData, err := em.analysis.Encode(sw.enc, sw.password.Reveal())
 	if err != nil {
 		return sw.failSource(rel, err.Error(), err)
@@ -1829,7 +1861,7 @@ func (sw *scanWalk) emitPFX(ctx context.Context, rel, pfxRel string, em *emissio
 		sw.reportWriteFailure(rel, pfxRel, writeErr, outcome)
 	}
 	if outcome == statusConverted {
-		slog.Info("wrote pfx", "path", logtext.Path(pfxRel))
+		sw.log.Info("wrote pfx", "path", logtext.Path(pfxRel))
 	}
 	return outcome
 }
@@ -1839,7 +1871,7 @@ func (sw *scanWalk) emitPFX(ctx context.Context, rel, pfxRel string, em *emissio
 func (sw *scanWalk) emitRaw(ctx context.Context, rel, outRel string, data []byte) conversionStatus {
 	state, err := sw.out.inspectRaw(ctx, outRel, data)
 	if err != nil {
-		return failEntry(rel, "failed to inspect existing output", err)
+		return failEntry(sw.log, rel, "failed to inspect existing output", err)
 	}
 	if state.upToDate() {
 		return statusUnchanged
@@ -1850,7 +1882,7 @@ func (sw *scanWalk) emitRaw(ctx context.Context, rel, outRel string, data []byte
 		sw.reportWriteFailure(rel, outRel, writeErr, outcome)
 	}
 	if outcome == statusConverted {
-		slog.Info("wrote pem", "path", logtext.Path(outRel))
+		sw.log.Info("wrote pem", "path", logtext.Path(outRel))
 	}
 	return outcome
 }
@@ -1877,20 +1909,15 @@ const unreplaceableArtifactMsg = "prior output could not be replaced and the /ou
 // reportWriteFailure logs a failed artifact write in the register the derived
 // outcome calls for.
 func (sw *scanWalk) reportWriteFailure(logRel, outputRel string, err writeRefusal, outcome conversionStatus) {
-	if IsShutdown(err) {
-		// The stop wins: a write a stop overlapped is no standing condition.
-		failEntry(logRel, conversionFailedMsg, err, "output_path", logtext.Path(outputRel))
-		return
-	}
 	if outcome == statusUnwritable {
 		if !sw.standing.reportFor(standingKey{kind: condUnwritable, subject: outputRel}, 1, []string{logRel}) {
-			slog.Debug(unreplaceableArtifactMsg, "output_path", logtext.Path(outputRel))
+			sw.log.Debug(unreplaceableArtifactMsg, "output_path", logtext.Path(outputRel))
 			return
 		}
 		// "unverified" is the only content fact that reaches this record:
 		// writeOutcome grants statusUnwritable solely via artifactNotProvenWrong,
 		// whose allowlist is exactly contentUnverified.
-		slog.Warn(unreplaceableArtifactMsg,
+		sw.log.Warn(unreplaceableArtifactMsg,
 			attrCondition, condUnwritable, "path", logtext.Path(logRel), "output_path", logtext.Path(outputRel), "error", logtext.Path(err.Error()),
 			"content", "unverified", "remediation", err.cause().remediation())
 		return
@@ -1905,18 +1932,18 @@ func (sw *scanWalk) reportWriteFailure(logRel, outputRel string, err writeRefusa
 
 // logConversionObservations surfaces Analyse's non-fatal findings about a pair's
 // input.
-func logConversionObservations(rel string, observations []convert.Observation) {
+func logConversionObservations(log *slog.Logger, rel string, observations []convert.Observation) {
 	for _, o := range observations {
 		attrs := []any{"path", logtext.Path(rel), "kind", string(o.Kind), "detail", logtext.Path(o.Detail)}
 		switch o.Kind.Class() {
 		case convert.ObservationClassQuiet:
-			slog.Debug("cert input observation", attrs...)
+			log.Debug("cert input observation", attrs...)
 		case convert.ObservationClassInfo:
-			slog.Info("cert input observation", attrs...)
+			log.Info("cert input observation", attrs...)
 		default:
 			// ObservationClassWarning, and any class this app does not know:
 			// reported loudly rather than dropped.
-			slog.Warn("cert input observation", attrs...)
+			log.Warn("cert input observation", attrs...)
 		}
 	}
 }
