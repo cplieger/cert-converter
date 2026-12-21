@@ -441,19 +441,25 @@ func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 		walkErr = reconcileErr
 	}
 	// After the reconcile, so a file it removed is not read again.
-	if ctx.Err() == nil {
-		out.readFoundReaches(ctx)
-	}
-	// A stop during the reach walk ends the scan as a shutdown too.
-	if walkErr == nil {
-		walkErr = ctx.Err()
-	}
+	walkErr = readReaches(ctx, out, walkErr)
 
 	s.reportVerdict(&result, out, sw, walkErr)
 	if budgetExceeded {
 		return result, nil
 	}
 	return result, walkErr
+}
+
+// readReaches runs the scan's reach walk unless the stop has landed, and ends a
+// scan the stop ended during it as a shutdown: walkErr, else ctx's error.
+func readReaches(ctx context.Context, out *store, walkErr error) error {
+	if ctx.Err() == nil {
+		out.readFoundReaches(ctx)
+	}
+	if walkErr != nil {
+		return walkErr
+	}
+	return ctx.Err()
 }
 
 // reportVerdict derives the scan's verdicts from what the walk, the reaper and

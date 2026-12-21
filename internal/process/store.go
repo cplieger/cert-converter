@@ -44,9 +44,6 @@ type store struct {
 	reach *fileReaches
 	// reached is every file whose reach this scan read or wrote.
 	reached map[string]struct{}
-	// reachComplete reports that this scan's reach walk listed every folder of
-	// /output (readFoundReaches).
-	reachComplete bool
 	// written is every artifact this scan wrote, whose mtime dates this scan.
 	written map[string]struct{}
 	// maxEntries is this store's per-walk entry budget for the OUTPUT tree, injected
@@ -58,6 +55,9 @@ type store struct {
 	unmatched       int
 	reapDisabled    bool
 	otherLayoutKept bool
+	// reachComplete reports that this scan's reach walk listed every folder of
+	// /output (readFoundReaches).
+	reachComplete bool
 	// formats scopes the own-shape predicate: only artifacts the CONFIGURED
 	// formats produce are enumerated as orphan candidates, so a format switched
 	// off leaves its old artifacts untouched.
