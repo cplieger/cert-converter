@@ -71,19 +71,21 @@ var writeFileInRoot = filesafe.WriteFileInRoot
 
 // write publishes a PKCS#12 artifact under the bundle read/write ceiling.
 func (s *store) write(ctx context.Context, rel string, data []byte) writeRefusal {
-	return s.writeBounded(ctx, rel, data, maxPFXSize)
+	return s.writeBounded(ctx, s.log, rel, data, maxPFXSize)
 }
 
 // writePEM publishes one PEM artifact under the expansion-aware PEM ceiling.
 func (s *store) writePEM(ctx context.Context, rel string, data []byte) writeRefusal {
-	return s.writeBounded(ctx, rel, data, convert.MaxPEMOutputBytes)
+	return s.writeBounded(ctx, s.log, rel, data, convert.MaxPEMOutputBytes)
 }
 
 // writeBounded puts data at rel atomically, creating its parent directory, and
 // takes the written file's reach as rel's reading. Every touch goes through the
 // confined root and a PINNED parent, so a symlink under /output cannot redirect
-// the write outside the mount or to another name.
-func (s *store) writeBounded(ctx context.Context, rel string, data []byte, maxBytes int64) writeRefusal {
+// the write outside the mount or to another name. log takes the write's own
+// records: the scan's detail for an artifact, keep for the ownership record,
+// whose write a later scan does not repeat.
+func (s *store) writeBounded(ctx context.Context, log *slog.Logger, rel string, data []byte, maxBytes int64) writeRefusal {
 	if dir := path.Dir(rel); dir != "." {
 		if err := s.root.MkdirAll(dir, outputDirMode); err != nil {
 			cause := classifyWriteErrno(err)
@@ -115,9 +117,9 @@ func (s *store) writeBounded(ctx context.Context, rel string, data []byte, maxBy
 	}
 	s.written[rel] = struct{}{}
 	s.reached = setAdd(s.reached, rel)
-	s.reach.set(s.log, rel, res.Reach)
+	s.reach.set(log, rel, res.Reach)
 	if !res.Durable {
-		s.log.Warn(notDurableMsg, "path", logtext.Path(rel), "remediation", notDurableRemediation)
+		log.Warn(notDurableMsg, "path", logtext.Path(rel), "remediation", notDurableRemediation)
 	}
 	return nil
 }
@@ -146,11 +148,12 @@ func (s *store) sweepStaleTemps(ctx context.Context) (degraded bool) {
 // logSweepOutcome emits the end-of-sweep logs: the walk error, the reclaimed-orphan
 // count, temps that could not be inspected or removed, and output sub-paths the
 // sweep could not enter. It reports whether any of them leaves temps behind.
+// Each record is about the whole sweep, so it goes through keep.
 func (s *store) logSweepOutcome(res filesafe.SweepResult, walkErr error) (degraded bool) {
 	logDir := logtext.Path(s.root.Name())
 	if walkErr != nil {
 		degraded = true
-		s.log.Warn("stale temp cleanup failed", "dir", logDir, "error", logtext.Path(walkErr.Error()),
+		s.keep.Warn("stale temp cleanup failed", "dir", logDir, "error", logtext.Path(walkErr.Error()),
 			"remediation", outputPermRemediation)
 	}
 	if res.Removed > 0 {
@@ -161,12 +164,12 @@ func (s *store) logSweepOutcome(res filesafe.SweepResult, walkErr error) (degrad
 	}
 	if res.Failed > 0 {
 		degraded = true
-		s.log.Warn("some stale output temps could not be inspected or removed", "dir", logDir,
+		s.keep.Warn("some stale output temps could not be inspected or removed", "dir", logDir,
 			"count", res.Failed, "remediation", outputPermRemediation)
 	}
 	if res.Unreadable > 0 {
 		degraded = true
-		s.log.Warn("some output paths could not be inspected during stale temp cleanup",
+		s.keep.Warn("some output paths could not be inspected during stale temp cleanup",
 			"dir", logDir, "count", res.Unreadable, "remediation", outputPermRemediation)
 	}
 	return degraded
@@ -516,7 +519,7 @@ func (s *store) findOwnFiles(ctx context.Context) (found map[string]struct{}, co
 		return nil
 	})
 	if err != nil {
-		s.log.Debug("the reach walk of /output stopped; files it did not reach keep their readings",
+		s.keep.Debug("the reach walk of /output stopped; files it did not reach keep their readings",
 			"error", logtext.Path(err.Error()))
 		complete = false
 	}
@@ -757,19 +760,20 @@ func (w *outputWalk) visit(ctx context.Context, rel string, d fs.DirEntry, err e
 	return nil
 }
 
-// logOrphanWalkOutcome emits the orphan walk's single aggregate Warn.
+// logOrphanWalkOutcome emits the orphan walk's aggregate WARNs through keep:
+// each one is about the whole walk and disables removal for the scan.
 func (s *store) logOrphanWalkOutcome(unreadable, symlinked int) {
 	logDir := logtext.Path(s.root.Name())
 	if unreadable > 0 || symlinked > 0 {
 		s.reapDisabled = true
 	}
 	if unreadable > 0 {
-		s.log.Warn("some output paths could not be read while looking for orphans; "+reapDisabledPhrase,
+		s.keep.Warn("some output paths could not be read while looking for orphans; "+reapDisabledPhrase,
 			"dir", logDir, "count", unreadable,
 			"remediation", outputPermRemediation)
 	}
 	if symlinked > 0 {
-		s.log.Warn("output tree contains symlinks; "+reapDisabledPhrase,
+		s.keep.Warn("output tree contains symlinks; "+reapDisabledPhrase,
 			"dir", logDir, "count", symlinked,
 			"remediation", "remove symlinks from /output, or mount the real output directory instead of linking to it")
 	}

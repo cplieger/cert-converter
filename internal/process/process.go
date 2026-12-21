@@ -528,7 +528,7 @@ func (s *Scanner) reportVerdict(result *ScanResult, out *store, sw *scanWalk, wa
 		result.NoSources = coverage == coverageNoSource || coverage == coverageAllOrphan
 		result.AllExcluded = coverage == coverageAllExcluded
 	}
-	logInputCoverageWarnings(out.log, s.standing, result, walkErr, wholeTree)
+	logInputCoverageWarnings(out.keep, s.standing, result, walkErr, wholeTree)
 	s.mergeSources(sw, out, walkErr)
 	result.Sources = s.sourceStates()
 	if !wholeTree {
@@ -851,8 +851,8 @@ func (sw *scanWalk) processSource(ctx context.Context, rel string) (conversionSt
 	outcome := convertSource(ctx, rel)
 	sw.reach.noteSource(rel, outcome, artifacts)
 	sw.resolve(rel, outcome)
-	// A cancellation during conversion already became a per-source outcome, but
-	// the walk itself must still stop so the scan is never reported complete.
+	// A cancellation during conversion already became a per-source outcome;
+	// returning it also stops the walk, so no later source is read.
 	return outcome, ctx.Err()
 }
 
@@ -1277,6 +1277,7 @@ func (sw *scanWalk) registerExpected(rel string) []string {
 // summary counts alone cannot distinguish from a healthy steady state. Each is a
 // standing condition, logged when it appears, changes or clears. wholeTree is
 // whether the scan read every /input path, the proof a whole-tree claim needs.
+// log is the scan's keep logger: every record here is about the whole tree.
 func logInputCoverageWarnings(log *slog.Logger, st *standing, result *ScanResult, walkErr error, wholeTree bool) {
 	budgetStopped := errors.Is(walkErr, errScanBudgetExceeded)
 	if walkErr != nil && !budgetStopped {

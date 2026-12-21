@@ -17,17 +17,9 @@ import (
 )
 
 // TestStoreLogSweepOutcome_operator_signals pins the /output sweep's end-of-sweep
-// log contract, which is the ONLY observable output of the sweep for three
-// conditions that never reach ScanResult or the health marker: a sweep that
-// aborted, candidates that could not be inspected or unlinked, and output
-// sub-paths the sweep could not enter. Every abort is a Warn, and the two
-// steady-state misconfiguration counters must reach the default level with their
-// count and a remediation hint (they are the only signal that atomic-write
-// artifacts are accumulating in /output).
-//
-// CleanupStaleTempsInRoot owns the sweep mechanics and returns counts; this
-// package tests the app-specific logs because their remediation names /output
-// and the deployment's user mapping. Runs serially because it swaps slog.Default().
+// records: a reclaimed orphan at INFO, and a failed sweep, uninspectable
+// candidates and unreadable sub-paths each at WARN with a remediation, each of
+// those three also marking the sweep degraded. Serial: it swaps slog.Default().
 func TestStoreLogSweepOutcome_operator_signals(t *testing.T) {
 	tests := []struct {
 		walkErr       error

@@ -223,7 +223,7 @@ func (s *Scanner) persistClaims(ctx context.Context, out *store) {
 		err = out.replaceLinkAt(claimsFile)
 	}
 	if err == nil {
-		err = out.writeBounded(context.WithoutCancel(ctx), claimsFile, data, claimsCeiling(s.opts.MaxScanEntries))
+		err = out.writeBounded(context.WithoutCancel(ctx), out.keep, claimsFile, data, claimsCeiling(s.opts.MaxScanEntries))
 	}
 	if err != nil {
 		level := slog.LevelDebug

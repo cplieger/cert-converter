@@ -1224,32 +1224,12 @@ func concatPEM(blobs ...[]byte) []byte {
 	return out
 }
 
-// TestContentFromCurrency_maps_every_outcome pins the translation from a
-// convert.Currency verdict into a content FACT, one arm per outcome. Two distinctions
-// carry the weight.
-//
-// The first is which outcomes count as VERIFIED stale and which as unverified, because
-// only the first grants health the right to flip on a refused rewrite (writeOutcome).
-// A profile mismatch, a content mismatch, a failed DECODE and a FOREIGN file are
-// verified stale: the codec either looked and found what is on disk will not open with
-// the configured password or is not what these inputs produce, or it proved the bytes
-// are not a bundle any of this app's profiles writes — either way the operator is being
-// served the wrong bundle. A budget PREFLIGHT refusal is not: the preflight refuses to
-// LOOK, so nothing about the bytes was established, and reporting that as proof the
-// bundle is wrong is exactly the conflation this routing was restructured to remove.
-//
-// The second is the shutdown arm, which has no other test: a decode INTERRUPTED by
-// shutdown is neither current nor stale, so it must propagate the cancellation. If it
-// joined the ordinary decode-failure arm, a SIGTERM landing during a bundle's KDF decode
-// would report that pair stale and rewrite it on the way out -- a fresh salt and a fresh
-// mtime on a bundle that was already correct, which the documented downstream rsync then
-// re-replicates -- and convertEntry, whose error arm assumes "only shutdown gets here",
-// would count it as a conversion instead of a cancelled scan. The remaining arms pin the
-// level each outcome is reported at (Info for a deliberate encoder change, Debug for the
-// two expected failures, silence for a match or an ordinary renewal), and each one repeats
-// under a cancelled context: the shutdown gate sits ahead of the whole switch, so no
-// verdict arm may report a fact once cancellation is requested. Runs serially: it swaps
-// slog.Default().
+// TestContentFromCurrency_maps_every_outcome pins the content fact and the log
+// level of each convert.Currency verdict. A profile, content, decode or foreign
+// mismatch is verified stale; a budget preflight refusal is unverified, since it
+// read nothing of the bytes. A decode the stop interrupted is neither: it returns
+// the cancellation, so the pair is not rewritten on the way out. Each arm repeats
+// under a cancelled context. Serial: it swaps slog.Default().
 func TestContentFromCurrency_maps_every_outcome(t *testing.T) {
 	for _, tc := range []struct {
 		res         convert.Currency
@@ -2550,8 +2530,8 @@ func TestReapConfirmed_reports_refused_removals_once_per_scan_at_warn(t *testing
 // made before the stop is audited: the audit is emitted from a defer, so a batch the
 // stop cuts short still records what it removed.
 //
-// The fixture deletes one.pfx and the stop fires at two.pfx's top-of-loop guard
-// (live: 2 counts one.pfx's two guards with the wait stubbed).
+// The fixture deletes one.pfx; the context answers live for one.pfx's two checks
+// (the wait is stubbed) and cancelled from then on, so two.pfx stays.
 // Serial: it swaps the package's reap-wait var and slog's default.
 func TestReapConfirmed_audits_deletions_made_before_a_shutdown(t *testing.T) {
 	logs := captureLogs(t)

@@ -70,51 +70,61 @@ func requireReportUnchanged(t *testing.T, s *Scanner, before *publishedReport) {
 
 // TestScanLog_publish_logs_every_record_in_order_with_its_logger_attrs pins the
 // replay of an admitted scan: nothing reaches the process handler before
-// publish, then every record does, in the order it was made, with the attributes
-// of the logger that made it.
+// publish, then every record does, in the order it was made, with its own time,
+// level and source, its attributes in order and the attributes and group of the
+// logger that made it.
 func TestScanLog_publish_logs_every_record_in_order_with_its_logger_attrs(t *testing.T) {
 	t.Parallel()
 	logger, logs := capture.New()
 	held := newScanLog(logger.Handler())
-	held.log.With("from", "walk").Info("one")
-	held.audit.Warn("two")
-	held.keep.WithGroup("g").Debug("three", "k", "v")
-	made := time.Now()
+	at := time.Date(2026, time.December, 21, 15, 0, 0, 0, time.UTC)
+	var pcs [1]uintptr
+	runtime.Callers(1, pcs[:])
+	made := []struct {
+		log   *slog.Logger
+		msg   string
+		attrs []string
+		level slog.Level
+	}{
+		{log: held.log.With("from", "walk"), msg: "one", level: slog.LevelInfo, attrs: []string{"from=walk", "a=1", "b=2", "c=3"}},
+		{log: held.audit, msg: "two", level: slog.LevelWarn, attrs: []string{"a=1", "b=2", "c=3"}},
+		{log: held.keep.WithGroup("g"), msg: "three", level: slog.LevelDebug, attrs: []string{"g=[a=1 b=2 c=3]"}},
+	}
+	for i, m := range made {
+		r := slog.NewRecord(at.Add(time.Duration(i)*time.Second), m.level, m.msg, pcs[0]+uintptr(i))
+		r.AddAttrs(slog.String("a", "1"), slog.Int("b", 2), slog.String("c", "3"))
+		if err := m.log.Handler().Handle(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if n := logs.Len(); n != 0 {
 		t.Fatalf("the process handler took %d records before publish, want none", n)
 	}
-	time.Sleep(time.Millisecond)
 	held.publish()
-	for _, r := range logs.Records() {
-		if r.Time.After(made) {
-			t.Errorf("publish logged %q at %v, after it was made: a replayed record keeps its own time", r.Message, r.Time)
+	got := logs.Records()
+	if len(got) != len(made) {
+		t.Fatalf("publish logged %q, want %d records", logs.Messages(), len(made))
+	}
+	for i, r := range got {
+		m := made[i]
+		if r.Message != m.msg || r.Level != m.level || !r.Time.Equal(at.Add(time.Duration(i)*time.Second)) || r.PC != pcs[0]+uintptr(i) {
+			t.Errorf("record %d = %q %v at %v pc %x, want %q %v at %v pc %x", i, r.Message, r.Level, r.Time, r.PC,
+				m.msg, m.level, at.Add(time.Duration(i)*time.Second), pcs[0]+uintptr(i))
 		}
-	}
-	if !hasGroupAttr(logs.Records(), "three", "g", "k") {
-		t.Error("publish dropped the group of the logger that made the record")
-	}
-	if got, want := logs.Messages(), []string{"one", "two", "three"}; !slices.Equal(got, want) {
-		t.Errorf("publish logged %q, want %q", got, want)
-	}
-	if !logs.HasAttr("one", "from", "walk") {
-		t.Error("publish dropped the attribute of the logger that made the record")
+		if attrs := attrStrings(&r); !slices.Equal(attrs, m.attrs) {
+			t.Errorf("record %q has attributes %q, want %q", r.Message, attrs, m.attrs)
+		}
 	}
 }
 
-// hasGroupAttr reports whether the record msg holds key inside group.
-func hasGroupAttr(records []slog.Record, msg, group, key string) bool {
-	found := false
-	for _, r := range records {
-		r.Attrs(func(a slog.Attr) bool {
-			if r.Message == msg && a.Key == group && a.Value.Kind() == slog.KindGroup {
-				for _, inner := range a.Value.Group() {
-					found = found || inner.Key == key
-				}
-			}
-			return true
-		})
-	}
-	return found
+// attrStrings renders r's attributes in order, a group as its whole value.
+func attrStrings(r *slog.Record) []string {
+	var out []string
+	r.Attrs(func(a slog.Attr) bool {
+		out = append(out, a.String())
+		return true
+	})
+	return out
 }
 
 // TestScanLog_discard_logs_only_the_audits pins a stopped scan's log: the audits,
@@ -194,9 +204,9 @@ func TestScanLog_the_first_dropped_record_ends_the_detail(t *testing.T) {
 	}
 }
 
-// TestScanLog_a_held_record_costs_about_its_estimate measures what holding a
-// kept record costs, the figure docs/monitoring.md gives per affected path, and
-// bounds it by the budget's own estimate.
+// TestScanLog_a_held_record_costs_about_its_estimate measures the heap a held
+// kept record retains, the figure docs/monitoring.md gives per affected path, and
+// bounds it by the budget's own estimate. Not parallel: it reads the whole heap.
 func TestScanLog_a_held_record_costs_about_its_estimate(t *testing.T) {
 	const n = 4096
 	held := newScanLog(slog.NewTextHandler(io.Discard, nil))
@@ -210,12 +220,14 @@ func TestScanLog_a_held_record_costs_about_its_estimate(t *testing.T) {
 	for _, p := range paths {
 		held.keep.Warn(unreadablePathsMsg, attrCondition, condUnreadablePath, "path", p, "remediation", inputPermRemediation)
 	}
+	runtime.GC()
 	runtime.ReadMemStats(&after)
-	perRecord := int(after.TotalAlloc-before.TotalAlloc) / n
+	perRecord := int(int64(after.HeapAlloc)-int64(before.HeapAlloc)) / n
+	runtime.KeepAlive(held)
 	estimate := recordBytes(&held.records[0].record)
-	t.Logf("one held record: %d bytes allocated, estimate %d", perRecord, estimate)
+	t.Logf("one held record: %d bytes retained, estimate %d", perRecord, estimate)
 	if perRecord > 4*estimate {
-		t.Errorf("one held record allocates %d bytes, more than 4 times the %d-byte estimate", perRecord, estimate)
+		t.Errorf("one held record retains %d bytes, more than 4 times the %d-byte estimate", perRecord, estimate)
 	}
 }
 

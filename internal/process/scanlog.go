@@ -47,7 +47,7 @@ const (
 const detailBudget = 8 << 20
 
 // heldRecordBytes is a held record's fixed size: a slog.Record with its inline
-// attributes, its handler and its flag (TestHeldRecordBytes_covers_the_struct).
+// attributes, its handler and its kind (TestHeldRecordBytes_covers_the_struct).
 // attrBytes is one attribute past the inline ones.
 const (
 	heldRecordBytes = 400

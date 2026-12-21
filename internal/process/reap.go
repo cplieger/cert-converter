@@ -641,8 +641,9 @@ func (rp *reaper) logReapAudit(removed []string) {
 		"remediation", "expected under OUTPUT_LIFECYCLE=sync; set OUTPUT_LIFECYCLE=warn to have this app report orphans instead of deleting them")
 }
 
-// logReapRefusals emits the failure half of the deletion audit, and nothing when
-// nothing was refused.
+// logReapRefusals logs one kept record for the confirmed orphans whose removal
+// was refused, and nothing when none was. It is a diagnostic, not an audit: a
+// stopped scan does not log it.
 func (rp *reaper) logReapRefusals(refused []string) {
 	if len(refused) == 0 {
 		return
