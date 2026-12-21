@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cplieger/cert-converter/internal/process"
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/measure/v3"
 	"github.com/cplieger/go/slogx/capture"
@@ -37,7 +38,8 @@ func TestCodesAreTheRecordsConditionFlags(t *testing.T) {
 	}
 }
 
-// conditionSeries is the served condition family by code; a series with a non-empty id is left out.
+// conditionSeries is the served condition family by code; a series with another id
+// than its code serves is left out.
 func conditionSeries(t *testing.T, reg *measure.Registry) map[string]float64 {
 	t.Helper()
 	out := map[string]float64{}
@@ -49,19 +51,26 @@ func conditionSeries(t *testing.T, reg *measure.Registry) map[string]float64 {
 	return out
 }
 
+// cutCondition reads a condition series key as its code when its id is the one
+// that code serves: none for a flag, the /output folder's for data_reach_wide.
 func cutCondition(key string) (string, bool) {
 	rest, ok := strings.CutPrefix(key, "cert_converter_condition{code=")
 	if !ok {
 		return "", false
 	}
-	return strings.CutSuffix(rest, "}{id=}")
+	code, id, ok := strings.Cut(rest, "}{id=")
+	want := ""
+	if code == codeDataReachWide {
+		want = outputReachID
+	}
+	return code, ok && id == want+"}"
 }
 
 func checkedConditions(t *testing.T, r *Reporter) map[string]time.Time {
 	t.Helper()
 	active, configured, err := r.conditions(t.Context())
-	if err != nil || configured != nil {
-		t.Fatalf("conditions = configured %v, error %v; want nil, nil", configured, err)
+	if want := map[string][]string{"path": {outputReachID}}; err != nil || !maps.EqualFunc(configured, want, slices.Equal) {
+		t.Fatalf("conditions = configured %v, error %v; want %v, nil", configured, err, want)
 	}
 	since := map[string]time.Time{}
 	for _, c := range active {
@@ -150,6 +159,7 @@ func TestEveryConditionPassesCheck(t *testing.T) {
 	reporter := newReporter(measure.NewRegistry("cert_converter"), time.Hour)
 	reporter.Report(t.Context(), &Scan{Result: process.ScanResult{
 		NoSources: true, AllExcluded: true, OrphanRemovalDisabled: true, PreviousLayoutRetained: true, CleanupDegraded: true,
+		OutputReach: &filesafe.Reach{Kind: filesafe.ReachUnproven},
 	}})
 	if got := checkedConditions(t, reporter); len(got) != len(codes) {
 		t.Errorf("with every flag raised conditions holds %d codes, want %d", len(got), len(codes))
@@ -164,7 +174,8 @@ func TestConditionCollectorKeepsTheLastGoodRunOnAFailedRead(t *testing.T) {
 		if fail {
 			return nil, nil, errors.New("read failed")
 		}
-		return []health.Condition{{Code: codeAllExcluded, Level: health.LevelWarning, Since: time.Unix(1_800_000_000, 0).UTC()}}, nil, nil
+		return []health.Condition{{Code: codeAllExcluded, Level: health.LevelWarning, Since: time.Unix(1_800_000_000, 0).UTC()}},
+			map[string][]string{"path": {outputReachID}}, nil
 	}
 	reg := measure.NewRegistry("cert_converter")
 	reg.MustRegister(conditionCollector(codes, read))

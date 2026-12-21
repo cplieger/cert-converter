@@ -14,8 +14,10 @@ import (
 
 	"github.com/cplieger/cert-converter/internal/process"
 	"github.com/cplieger/go/apptest/alertrules"
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx"
+	"github.com/cplieger/go/slogx/capture"
 )
 
 // logqlRule is one rule of alerts/logql.yaml with the fields it unwraps and
@@ -146,6 +148,9 @@ var badScans = map[string]Scan{
 	"cleanup_degraded":         {Result: process.ScanResult{Total: 1, CleanupDegraded: true}},
 	"orphan_removal_disabled":  {Result: process.ScanResult{Total: 1, OrphanRemovalDisabled: true}},
 	"previous_layout_retained": {Result: process.ScanResult{Total: 1, PreviousLayoutRetained: true}},
+	"data_reach_wide": {Result: process.ScanResult{
+		Total: 1, Converted: 1, OutputReach: &filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalOwningGroup},
+	}},
 }
 
 type timedRecord struct {
@@ -213,22 +218,41 @@ func TestLogQLStateRulesResolveOnTheNextGoodRecord(t *testing.T) {
 
 // TestLogQLStateRulesHoldThroughAnAbortedScan pins that the record of a scan
 // that could not open /input is not a good record: a standing condition the
-// previous scan found keeps its rule firing until a complete scan clears it.
+// previous scan found keeps its rule firing until a complete scan clears it,
+// for a scan-derived condition and for /output's reach.
+// Serial: the reach case swaps slog.Default().
 func TestLogQLStateRulesHoldThroughAnAbortedScan(t *testing.T) {
+	capture.SwapDefault(t, slog.New(slog.DiscardHandler))
+	t.Run("CertConverterNoCertificateSources", func(t *testing.T) {
+		holdsThroughAbort(t, "CertConverterNoCertificateSources", "no_sources", t.TempDir())
+	})
+	t.Run("CertConverterOutputReachWide", func(t *testing.T) {
+		out := t.TempDir()
+		if err := os.Chmod(out, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		holdsThroughAbort(t, "CertConverterOutputReachWide", "data_reach_wide", out)
+	})
+}
+
+// holdsThroughAbort runs an empty /input over out, then a scan with /input gone,
+// and requires the rule named to fire through the aborted record.
+func holdsThroughAbort(t *testing.T, name, field, out string) {
+	t.Helper()
 	var rule logqlRule
 	for _, r := range stateRules(t) {
-		if r.name == "CertConverterNoCertificateSources" {
+		if r.name == name {
 			rule = r
 		}
 	}
 	if rule.name == "" {
-		t.Fatal("alerts/logql.yaml has no CertConverterNoCertificateSources rule")
+		t.Fatalf("alerts/logql.yaml has no %s rule", name)
 	}
 	in := filepath.Join(t.TempDir(), "input")
 	if err := os.Mkdir(in, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	scanner := process.New(&process.Options{CertsRoot: in, OutRoot: t.TempDir(), Password: masked.NewSecret("pw")})
+	scanner := process.New(&process.Options{CertsRoot: in, OutRoot: out, Password: masked.NewSecret("pw")})
 	scanOnce := func() map[string]string {
 		result, err := scanner.Run(t.Context())
 		return renderRecord(t, &Scan{Result: result, Err: err})
@@ -241,9 +265,12 @@ func TestLogQLStateRulesHoldThroughAnAbortedScan(t *testing.T) {
 	if aborted["aborted"] != "1" {
 		t.Fatalf("scan with /input missing wrote aborted=%q, want 1", aborted["aborted"])
 	}
+	if empty[field] != "1" {
+		t.Fatalf("the first scan wrote %s=%q, want 1", field, empty[field])
+	}
 	records := []timedRecord{{fields: empty, at: 0}, {fields: aborted, at: time.Hour}}
 	if !firing(t, rule, records, 2*time.Hour) {
-		t.Errorf("%s resolved on an aborted scan's record (no_sources=%s), want it firing until a complete scan", rule.name, aborted["no_sources"])
+		t.Errorf("%s resolved on an aborted scan's record (%s=%s), want it firing until a complete scan", rule.name, field, aborted[field])
 	}
 }
 

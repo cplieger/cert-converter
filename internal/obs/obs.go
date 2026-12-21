@@ -47,7 +47,10 @@ const (
 // fields is the ONE list of the record's fields, each a number so a log rule can
 // unwrap it, and of the metric each one sets.
 var fields = []struct {
-	of     func(*Scan) int
+	of func(*Scan) int
+	// state is a condition field's state, whose change starts a new run of the
+	// condition (standingSince); nil for a flag.
+	state  func(*Scan) string
 	name   string
 	series series
 }{
@@ -73,6 +76,10 @@ var fields = []struct {
 	{name: codeOrphanRemovalDisabled, of: func(s *Scan) int { return flag(s.Result.OrphanRemovalDisabled) }, series: seriesCondition},
 	{name: codePreviousLayoutRetained, of: func(s *Scan) int { return flag(s.Result.PreviousLayoutRetained) }, series: seriesCondition},
 	{name: codeCleanupDegraded, of: func(s *Scan) int { return flag(s.Result.CleanupDegraded) }, series: seriesCondition},
+	{
+		name: codeDataReachWide, of: func(s *Scan) int { return flag(s.Result.OutputReach != nil) },
+		state: func(s *Scan) string { return grantOf(s.Result.OutputReach) }, series: seriesCondition,
+	},
 }
 
 func flag(b bool) int {
@@ -100,8 +107,8 @@ func logRecord(ctx context.Context, scan *Scan) {
 
 // Reporter writes each scan's verdict to the record and the metrics in one call.
 type Reporter struct {
-	snapshot  atomic.Pointer[[]process.SourceState] // the latest reported scan's Sources
-	since     atomic.Pointer[map[string]time.Time]  // when each condition the latest reported scan holds began, by code
+	snapshot  atomic.Pointer[[]process.SourceState]   // the latest reported scan's Sources
+	since     atomic.Pointer[map[string]conditionRun] // each condition the latest reported scan holds, by code: when it began and its state
 	outcomeOf *measure.Desc
 	converted *measure.Desc
 	next      *measure.Gauge

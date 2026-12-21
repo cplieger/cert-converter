@@ -114,7 +114,7 @@ With `OUTPUT_FORMATS` set to `pem`, each private key is written as a plain `.key
 
 The image's Docker healthcheck runs `/cert-watcher health` every 30 seconds. It passes when the last scan read `/input` with no failed conversion and no name collision. That scan must also have ended within the last three recheck intervals, 18 hours on the 6-hour default. Otherwise the container is unhealthy until the next clean scan. Docker does not restart an unhealthy container by itself, and an unhealthy container notifies nobody. [Monitoring and alerts](docs/monitoring.md) says what does.
 
-- `refusing to start` in the log means a mount is missing or the container's user cannot open it. The `remediation` field names the fix.
+- `refusing to start` in the log means a mount is missing, the container's user cannot open it, or `/output` is a link. The `remediation` field names the fix.
 - `the resolved PFX password is empty or blank` means the password is missing or holds no visible character. The message ends with the fix, and [Passwords](docs/configuration.md#passwords) explains both sources.
 - `the output volume is not writable by the running UID` means the output folder is not writable, and the `remediation` field names why. Most often the folder does not belong to the container's user, so run the `chown` from Quick start step 3 with your `PUID` and `PGID`.
 - `output name collision` means two certificate folders share a name. Rename one, or set `OUTPUT_LAYOUT=mirror`.

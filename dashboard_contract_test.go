@@ -167,6 +167,8 @@ type dashVariable struct {
 		// Query is a data query on a QueryVariable, a string on a
 		// CustomVariable and absent on a DatasourceVariable.
 		Query json.RawMessage `json:"query"`
+		// Definition is the query as Grafana saves it beside Query.
+		Definition string `json:"definition"`
 	} `json:"spec"`
 }
 
@@ -690,6 +692,9 @@ func TestDashboardAttentionTilesMirrorEveryShippedRule(t *testing.T) {
 	if got, want := variableQuery(&gateVar), "query_result(count("+strings.Join(counts, " or ")+") or vector(0))"; got != want {
 		t.Errorf("the row's variable must count exactly its tiles in layout order:\n%s\nit reads\n%s", want, got)
 	}
+	if got, want := gateVar.Spec.Definition, variableQuery(&gateVar); got != want {
+		t.Errorf("the row's variable saves the definition\n%s\nbeside the query\n%s\nwant the two equal", got, want)
+	}
 	for name := range rules {
 		if !slices.Contains(mirrored, name) {
 			t.Errorf("%s has no Needs attention tile reading its firing alerts", name)
@@ -846,7 +851,8 @@ var outputsMatchSpec = map[string]outputsMatchReason{
 // reads a reason other than its spec, at another rank, tests a count or a flag
 // the wrong way, shows another text or colour for it, or misses an outcome or
 // condition a shipped rule alerts on, except cleanup_degraded, whose leftover
-// temporary files leave every output matching its input.
+// temporary files leave every output matching its input, and data_reach_wide,
+// which says who can reach /output, not whether its files are current.
 func TestDashboardOutputsMatchNamesEveryReason(t *testing.T) {
 	d := loadDashboard(t)
 	p := panelTitled(t, &d, "Outputs match inputs")
@@ -895,7 +901,7 @@ func TestDashboardOutputsMatchNamesEveryReason(t *testing.T) {
 			t.Errorf("value %s is %+v, want %+v", value, got[value], outputsMatchSpec[value])
 		}
 	}
-	read := map[string]bool{"cleanup_degraded": true}
+	read := map[string]bool{"cleanup_degraded": true, "data_reach_wide": true}
 	for _, r := range outputsMatchSpec {
 		_, values, _ := strings.Cut(r.matcher, `"`)
 		for v := range strings.SplitSeq(strings.TrimSuffix(values, `"`), "|") {

@@ -2798,6 +2798,10 @@ func TestLoneKeyRemediation_promises_a_reap_only_where_one_can_follow(t *testing
 func TestScannerRun_stays_quiet_when_the_shutdown_arrives_during_the_input_walk(t *testing.T) {
 	certsRoot := t.TempDir()
 	outRoot := t.TempDir()
+	// An owner-only reading, so the /output reach WARN, which a host's inherited
+	// ACL on what t.TempDir creates can draw, is not the record under test.
+	var ownerOnly *filesafe.Reach
+	stubFolderReach(t, &ownerOnly)
 	writeSelfSignedPair(t, certsRoot, "live")
 	scanner := New(&Options{
 		CertsRoot: certsRoot,

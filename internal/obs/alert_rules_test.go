@@ -54,6 +54,7 @@ func TestPromQLRules(t *testing.T) {
 			"CertConverterNoCertificateSources":    "",
 			"CertConverterEverySourceExcluded":     "",
 			"CertConverterOutputCleanupDegraded":   "",
+			"CertConverterOutputReachWide":         "",
 			"CertConverterOrphanRemovalDisabled":   "",
 			"CertConverterPreviousLayoutRetained":  "",
 			"CertConverterScanStalled":             "",

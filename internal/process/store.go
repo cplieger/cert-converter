@@ -61,17 +61,15 @@ type store struct {
 // exposes artifact names.
 const laxDirMsg = "the /output directory holding generated artifacts is more permissive than policy"
 
-// reportLaxDir warns when rel's parent directory carries a permission bit
-// outputDirMode does not.
+// reportLaxDir warns when a directory between rel and the /output root carries a
+// permission bit outputDirMode does not. The root itself is judged once per scan
+// by its reach (readOutputReach), which reads access-control entries too, so its
+// mode is not judged a second way here.
 func (s *store) reportLaxDir(rel string) {
-	// Walk every ancestor up to the mount root, not just the immediate parent:
-	// the leaf directory is app-created at outputDirMode, so an operator-created
-	// /output root is reached only by walking up.
-	for dir := path.Dir(rel); ; dir = path.Dir(dir) {
+	// Walk every ancestor below the mount root, not just the immediate parent: a
+	// folder an operator created above the leaf is reached only by walking up.
+	for dir := path.Dir(rel); dir != "."; dir = path.Dir(dir) {
 		s.reportLaxDirAt(dir)
-		if dir == "." {
-			return
-		}
 	}
 }
 
@@ -107,8 +105,8 @@ func (s *store) reportLaxDirAt(dir string) {
 	if s.standing.reportState(key, 1, perm.String()) {
 		level = slog.LevelWarn
 	}
-	// dir is root-relative, so "." for a flat /output; the root is named
-	// alongside it, matching logOrphanWalkOutcome's own directory-level records.
+	// dir is root-relative; the root is named alongside it, matching
+	// logOrphanWalkOutcome's own directory-level records.
 	slog.Log(context.Background(), level, laxDirMsg,
 		attrCondition, condPermissiveDir, "path", logtext.Path(dir), "dir", logtext.Path(s.root.Name()),
 		"mode", perm.String(), "want", os.FileMode(outputDirMode).String(),

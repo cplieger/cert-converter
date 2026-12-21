@@ -37,12 +37,14 @@ func outputLines(out string) []string {
 }
 
 // refusalOutputs is run's stderr for each refusal it exits 1 on: an invalid
-// setting, a missing volume and a METRICS_LISTEN_ADDR it cannot bind.
+// setting, a missing volume, a link at /output and a METRICS_LISTEN_ADDR it
+// cannot bind.
 func refusalOutputs(t *testing.T) map[string]string {
 	t.Helper()
 	return map[string]string{
 		"invalid configuration": startupFailureOutput(t),
 		"missing volume":        missingVolumeOutput(t),
+		"linked output volume":  linkedOutputVolumeOutput(t),
 		"metrics bind failure":  bindFailureOutput(t),
 	}
 }
@@ -92,6 +94,7 @@ func TestLogQLRules(t *testing.T) {
 			"CertConverterNoCertificateSources":    "",
 			"CertConverterEverySourceExcluded":     "",
 			"CertConverterOutputCleanupDegraded":   "",
+			"CertConverterOutputReachWide":         "",
 			"CertConverterOrphanRemovalDisabled":   "",
 			"CertConverterPreviousLayoutRetained":  "",
 			"CertConverterScanStalled":             "",

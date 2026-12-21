@@ -58,7 +58,7 @@ An output whose input sits behind an unreadable folder or an unresolvable symlin
 
 ## File modes
 
-cert-converter never changes the mode of what it finds under `/output`. An output folder more permissive than `0750`, or a file more permissive than `0600`, draws a WARN naming the mode and is left as found.
+cert-converter never changes the mode of what it finds under `/output`. A folder below `/output` more permissive than `0750`, or a file more permissive than `0600`, draws a WARN naming the mode and is left as found. `/output` itself is judged by who can reach it, as [Volumes and file permissions](configuration.md#volumes-and-file-permissions) says.
 
 The WARN is logged when cert-converter first finds the mode, again when the mode changes and once after each restart. A `standing condition cleared` record follows once the mode is tightened or the path is gone. Tighten it yourself, because a group-writable or world-writable output folder lets any other process on that mount replace a file. A file cert-converter writes again, for example after a renewal, lands at `0600`.
 

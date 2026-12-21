@@ -390,11 +390,11 @@ func runWatcher(ctx context.Context) int {
 		},
 	)...)
 
-	// Verify owns the handles it opens: it proves both volumes openable, probes
-	// /output for write access through the handle it just proved, and releases both
-	// before returning. It returns its refusals unlogged, so a stop that landed
-	// during the check logs none of them.
-	refusals := mounts.Verify(ctx, requiredVolumes)
+	// Verify owns the handles it opens: it proves both volumes openable, reads
+	// /output's reach and probes it for write access through the handle it just
+	// proved, and releases both before returning. It returns its refusals unlogged,
+	// so a stop that landed during the check logs none of them.
+	outputReach, refusals := mounts.Verify(ctx, requiredVolumes)
 	if ctx.Err() != nil {
 		return shutDown(ctx)
 	}
@@ -411,6 +411,8 @@ func runWatcher(ctx context.Context) int {
 	// Bound before the first scan, so a typo stops the container at once instead
 	// of leaving it converting with no page.
 	reg, reporter := newMetrics(cfg.FallbackInterval)
+	// Before the listener serves, so the first scrape already reads /output's reach.
+	reporter.SeedOutputReach(outputReach)
 	waitOps, err := startOps(opsCtx, &cfg, reg, newHealthz(st, cfg.FallbackInterval), ready)
 	if err != nil {
 		stopOps()
@@ -432,7 +434,9 @@ func runWatcher(ctx context.Context) int {
 	scanner := process.New(&process.Options{
 		CertsRoot: requiredVolumes.Input,
 		OutRoot:   requiredVolumes.Output,
-		Password:  cfg.Password,
+		// What a scan that cannot open /output reports until one does.
+		OutputReach: outputReach,
+		Password:    cfg.Password,
 		// The input-bundle decode password is its own channel: an operator's PFX
 		// sources need not share the password this app embeds in its outputs.
 		InputPassword:      cfg.InputPassword,
