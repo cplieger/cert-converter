@@ -535,11 +535,11 @@ func TestReportVerdict_clears_unreached_per_path_conditions_only_after_a_whole_t
 			}
 			s.standing.beginScan()
 			result := tc.result
-			sw := &scanWalk{log: testLog, expected: map[string]struct{}{}}
+			sw := &scanWalk{log: testLog, keep: testLog, expected: map[string]struct{}{}}
 			if tc.wantCleared {
 				sw.reach.enterDir(".")
 			}
-			s.reportVerdict(&result, &store{log: testLog}, sw, nil)
+			s.reportVerdict(&result, &store{log: testLog, keep: testLog}, sw, nil)
 			for _, key := range held {
 				if cleared := countClears(logs, key.kind) == 1; cleared != tc.wantCleared {
 					t.Errorf("%s cleared = %v, want %v; log = %q", key.kind, cleared, tc.wantCleared, logs.Messages())

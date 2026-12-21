@@ -106,9 +106,10 @@ func TestScannerRun_a_stop_during_the_verdict_keeps_the_last_published_condition
 }
 
 // TestScannerRun_a_stopped_or_failed_scan_logs_only_the_removals_it_completed pins
-// what a scan that publishes nothing still logs: the audit of the orphans it
-// removed, once, at its level, and no other record. The removal stays done. A
-// panic after the removal does the same and propagates.
+// what a scan that publishes nothing still logs: the audits of the stale temp and
+// the orphan it removed, once each, at their levels, and no other record. The
+// removals stay done and the published sweep verdict stays. A panic after them
+// does the same and propagates.
 // Serial: it swaps slog.Default(), the reap wait and the check seam.
 func TestScannerRun_a_stopped_or_failed_scan_logs_only_the_removals_it_completed(t *testing.T) {
 	for _, tc := range []struct {
@@ -122,14 +123,22 @@ func TestScannerRun_a_stopped_or_failed_scan_logs_only_the_removals_it_completed
 			in, out := t.TempDir(), t.TempDir()
 			writeSelfSignedPair(t, in, "live")
 			orphan := filepath.Join(out, "gone.pfx")
+			temp := filepath.Join(out, ".atomicfile-333333.tmp")
 			// A PEM file is no cleanup candidate under the default formats, so only
 			// the reach walk, after the reaper, reads it.
-			for _, f := range []string{orphan, filepath.Join(out, "stray.crt")} {
+			for _, f := range []string{orphan, temp, filepath.Join(out, "stray.crt")} {
 				if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
+			aged := time.Now().Add(-2 * staleTempAge)
+			if err := os.Chtimes(temp, aged, aged); err != nil {
+				t.Fatal(err)
+			}
 			scanner := newVerdictScanner(in, out, Options{Lifecycle: outputpolicy.LifecycleSync})
+			// The last published sweep verdict is degraded; this scan's clean sweep
+			// would clear it.
+			scanner.cleanupDegraded = true
 			stubReapWait(t, func(context.Context) error { return nil })
 			ctx, cancel := context.WithCancel(t.Context())
 			t.Cleanup(cancel)
@@ -155,14 +164,19 @@ func TestScannerRun_a_stopped_or_failed_scan_logs_only_the_removals_it_completed
 			if tc.panic != (recovered != nil) {
 				t.Fatalf("recovered %v, want a panic only when one was injected", recovered)
 			}
-			if got := logs.Messages(); len(got) != 1 || got[0] != reapAuditMsg {
-				t.Errorf("logged %q, want only %q", got, reapAuditMsg)
+			if got, want := logs.Messages(), []string{"reaped stale temp files", reapAuditMsg}; !slices.Equal(got, want) {
+				t.Errorf("logged %q, want only %q", got, want)
 			}
-			if n := logs.CountLevel(slog.LevelWarn, reapAuditMsg); n != 1 {
-				t.Errorf("logged the removal audit %d times at WARN, want once", n)
+			if logs.CountLevel(slog.LevelWarn, reapAuditMsg) != 1 || logs.CountLevel(slog.LevelInfo, "reaped stale temp files") != 1 {
+				t.Errorf("logged the audits at the wrong levels: %q", logs.Messages())
 			}
-			if _, err := os.Stat(orphan); !os.IsNotExist(err) {
-				t.Errorf("os.Stat(orphan) = %v, want it removed: the removal stays done", err)
+			for _, f := range []string{orphan, temp} {
+				if _, err := os.Stat(f); !os.IsNotExist(err) {
+					t.Errorf("os.Stat(%s) = %v, want it removed: the removal stays done", filepath.Base(f), err)
+				}
+			}
+			if !scanner.cleanupDegraded {
+				t.Error("the scan that published nothing cleared the published sweep verdict")
 			}
 			requireReportUnchanged(t, scanner, &before)
 		})

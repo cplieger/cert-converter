@@ -320,15 +320,12 @@ func (s *Scanner) openScanRoots() (input, output *os.Root, err error) {
 	return input, output, nil
 }
 
-// Run walks the configured input root, converts each selected source into the
-// configured output formats, and returns per-source counts plus any walk-level
-// error. It decides once, after the whole report is prepared, whether the scan
-// is published. A scan ctx's stop ended, at any step, returns no report and the
-// stop's error: it changes none of the reported state (publishedReport) and
-// logs none of its records but the audits of the removals it completed, while
-// the work it finished stays done. An admitted scan's records are logged in
-// order before Run returns, and one that stopped at the /input entry budget
-// returns its report with no error.
+// Run converts the /input sources into the configured formats and returns the
+// scan's report and any walk-level error; a stop at the /input entry budget is
+// a report with no error. Once the report is prepared, ctx decides: a scan its
+// stop ended returns no report and the stop's error, changes no reported state
+// (publishedReport) and logs only its completed removals' audits, while the
+// work it did stays done.
 func (s *Scanner) Run(ctx context.Context) (*ScanResult, error) {
 	held := newScanLog(slog.Default().Handler())
 	saved := s.saveReport()
@@ -409,7 +406,7 @@ func (s *Scanner) scan(ctx context.Context, held *scanLog) (ScanResult, error) {
 	}
 	out := &store{
 		root: outHandle, reach: s.fileReach, maxEntries: s.opts.MaxScanEntries, formats: cleanupFormats,
-		log: held.log, audit: held.audit,
+		log: held.log, keep: held.keep, audit: held.audit,
 	}
 	if now := sweepClock(); s.lastSweep.IsZero() || now.Sub(s.lastSweep) >= staleTempAge {
 		// A temp is only a candidate once it is staleTempAge old, so sweeping more
@@ -427,6 +424,7 @@ func (s *Scanner) scan(ctx context.Context, held *scanLog) (ScanResult, error) {
 		src:                &source{root: inHandle, secrets: s.opts.SecretFiles},
 		out:                out,
 		log:                held.log,
+		keep:               held.keep,
 		observations:       s.observations,
 		standing:           s.standing,
 		claims:             s.claims,
@@ -499,10 +497,8 @@ func (s *Scanner) scan(ctx context.Context, held *scanLog) (ScanResult, error) {
 	}
 	removed, reconcileErr := rp.reconcile(ctx, sw.expected, &rc)
 	result.Removed = removed
-	// A shutdown that arrives after the input walk completed cancels reconciliation
-	// instead, and that scan is NOT complete: without folding the error in, the
-	// caller would log "scan complete" and mark the container healthy on a scan that
-	// stopped halfway through the output tree.
+	// A reconcile that failed after a complete input walk is the scan's error: the
+	// output pass did not finish.
 	if walkErr == nil {
 		walkErr = reconcileErr
 	}
@@ -538,8 +534,8 @@ func (s *Scanner) reportVerdict(result *ScanResult, out *store, sw *scanWalk, wa
 	if !wholeTree {
 		result.carryUnproven(&s.lastReported, enumerated)
 	}
-	s.lastReported = *result
 	result.FileReach = s.reportFileReach(out.log, walkErr == nil && out.reachComplete)
+	s.lastReported = *result
 	if walkErr != nil {
 		return
 	}
@@ -573,9 +569,10 @@ func outcomeOf(walkErr error) Outcome {
 type scanWalk struct {
 	src *source
 	out *store
-	// log holds this scan's records until Run decides (scanLog).
-	log  *slog.Logger
-	seen map[string]struct{}
+	// log and keep hold this scan's detail and its scan-wide and one-shot records
+	// until Run decides (scanLog).
+	log, keep *slog.Logger
+	seen      map[string]struct{}
 	// expected is every artifact path the enabled formats derive from the sources
 	// this walk saw, registered at enumeration time so a source whose conversion
 	// later fails still protects its artifacts from the orphan reaper.
@@ -657,7 +654,7 @@ func (sw *scanWalk) visit(ctx context.Context, rel string, d fs.DirEntry, err er
 	// so the budget bounds the walk's own state rather than trailing it.
 	if !sw.budget.Charge() {
 		sw.reach.stop(rel)
-		sw.log.Warn(scanBudgetMsg,
+		sw.keep.Warn(scanBudgetMsg,
 			"path", logtext.Path(rel), "entries", sw.budget.Count(), "limit", sw.budget.Max(),
 			"remediation", scanbudget.InputRemediation)
 		return fmt.Errorf("%w: stopped at %d entries", errScanBudgetExceeded, sw.budget.Count())
@@ -1786,20 +1783,20 @@ func (sw *scanWalk) emit(ctx context.Context, rel string, em *emission) conversi
 	switch outcome {
 	case statusFailed:
 		if sw.failed[rel] {
-			logConversionObservations(sw.log, rel, em.observations)
+			logConversionObservations(sw.keep, rel, em.observations)
 		}
 	case statusUnwritable:
 		// An artifact on disk this app never proved wrong, behind a refusal no
 		// restart clears: re-analysed every scan for as long as the operator
 		// leaves /output as it is.
-		sw.observations.note(sw.log, rel, em.fingerprint, em.observations)
+		sw.observations.note(sw.keep, rel, em.fingerprint, em.observations)
 	case statusConverted:
-		logConversionObservations(sw.log, rel, em.observations)
+		logConversionObservations(sw.keep, rel, em.observations)
 		sw.observations.record(rel, em.fingerprint, em.observations)
 	default:
 		// observationLog.note owns the once-per-change rule for a semantically
 		// equivalent input edit that leaves every artifact on disk unchanged.
-		sw.observations.note(sw.log, rel, em.fingerprint, em.observations)
+		sw.observations.note(sw.keep, rel, em.fingerprint, em.observations)
 		sw.log.Debug("skipping unchanged source", "path", logtext.Path(rel))
 	}
 	return outcome

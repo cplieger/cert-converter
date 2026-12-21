@@ -36,9 +36,9 @@ const outputPermRemediation = "check /output ownership and permissions for the U
 // store owns every touch of the output tree.
 type store struct {
 	root *os.Root
-	// log holds this scan's records and audit the audits of the removals it
-	// completes, until Run decides (scanLog).
-	log, audit *slog.Logger
+	// log, keep and audit hold this scan's detail, its scan-wide records and the
+	// audits of the removals it completes, until Run decides (scanLog).
+	log, keep, audit *slog.Logger
 	// reach is the reach reading of every file this app wrote or found in /output,
 	// carried across scans.
 	reach *fileReaches

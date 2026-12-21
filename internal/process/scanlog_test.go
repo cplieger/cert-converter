@@ -3,12 +3,15 @@ package process
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/cplieger/go/slogx/capture"
@@ -75,17 +78,43 @@ func TestScanLog_publish_logs_every_record_in_order_with_its_logger_attrs(t *tes
 	held := newScanLog(logger.Handler())
 	held.log.With("from", "walk").Info("one")
 	held.audit.Warn("two")
-	held.log.Debug("three")
+	held.keep.WithGroup("g").Debug("three", "k", "v")
+	made := time.Now()
 	if n := logs.Len(); n != 0 {
 		t.Fatalf("the process handler took %d records before publish, want none", n)
 	}
+	time.Sleep(time.Millisecond)
 	held.publish()
+	for _, r := range logs.Records() {
+		if r.Time.After(made) {
+			t.Errorf("publish logged %q at %v, after it was made: a replayed record keeps its own time", r.Message, r.Time)
+		}
+	}
+	if !hasGroupAttr(logs.Records(), "three", "g", "k") {
+		t.Error("publish dropped the group of the logger that made the record")
+	}
 	if got, want := logs.Messages(), []string{"one", "two", "three"}; !slices.Equal(got, want) {
 		t.Errorf("publish logged %q, want %q", got, want)
 	}
 	if !logs.HasAttr("one", "from", "walk") {
 		t.Error("publish dropped the attribute of the logger that made the record")
 	}
+}
+
+// hasGroupAttr reports whether the record msg holds key inside group.
+func hasGroupAttr(records []slog.Record, msg, group, key string) bool {
+	found := false
+	for _, r := range records {
+		r.Attrs(func(a slog.Attr) bool {
+			if r.Message == msg && a.Key == group && a.Value.Kind() == slog.KindGroup {
+				for _, inner := range a.Value.Group() {
+					found = found || inner.Key == key
+				}
+			}
+			return true
+		})
+	}
+	return found
 }
 
 // TestScanLog_discard_logs_only_the_audits pins a stopped scan's log: the audits,
@@ -120,8 +149,8 @@ func TestScanLog_holds_no_record_the_process_would_not_log(t *testing.T) {
 
 // TestScanLog_budget_keeps_conditions_and_audits_and_counts_the_rest pins the
 // detail budget: once it is spent, detail records are dropped and counted in one
-// summary after the scan's records, while a standing condition's record and an
-// audit are always held. A condition that still holds logs at Debug and is detail.
+// summary after the scan's records, while a standing condition's record, a kept
+// record and an audit are always held. A condition that still holds logs at Debug and is detail.
 func TestScanLog_budget_keeps_conditions_and_audits_and_counts_the_rest(t *testing.T) {
 	t.Parallel()
 	logger, logs := capture.New()
@@ -136,19 +165,57 @@ func TestScanLog_budget_keeps_conditions_and_audits_and_counts_the_rest(t *testi
 	held.log.Debug("still holds", attrCondition, condUnreadablePath, "path", big)
 	held.log.Warn("onset", attrCondition, condUnreadablePath, "path", big)
 	held.audit.Warn(reapAuditMsg)
+	held.keep.Warn(scanBudgetMsg, "path", big)
 	held.publish()
 	msgs := logs.Messages()
 	if n := logs.CountExact("detail"); n != kept {
 		t.Errorf("published %d detail records, want the %d held under the budget", n, kept)
 	}
-	if logs.CountExact("still holds") != 0 || logs.CountExact("onset") != 1 || logs.CountExact(reapAuditMsg) != 1 {
-		t.Errorf("published %d records %q..., want the onset and the audit past the budget and no Debug repeat", len(msgs), msgs[len(msgs)-3:])
+	if logs.CountExact("still holds") != 0 || logs.CountExact("onset") != 1 || logs.CountExact(reapAuditMsg) != 1 || logs.CountExact(scanBudgetMsg) != 1 {
+		t.Errorf("published %d records %q..., want the onset, the audit and the kept record past the budget and no Debug repeat", len(msgs), msgs[len(msgs)-4:])
 	}
 	if got := msgs[len(msgs)-1]; got != detailDroppedMsg {
 		t.Errorf("the last record is %q, want the dropped-detail summary", got)
 	}
 	if got, _ := logs.AttrValueExact(detailDroppedMsg, "dropped"); got != "2" {
 		t.Errorf("the summary counts %s dropped records, want 2", got)
+	}
+}
+
+// TestScanLog_the_first_dropped_record_ends_the_detail pins that the detail kept
+// is a prefix: a short record after one the budget dropped is dropped too.
+func TestScanLog_the_first_dropped_record_ends_the_detail(t *testing.T) {
+	t.Parallel()
+	held := newScanLog(slog.NewTextHandler(io.Discard, nil))
+	held.log.Info("too long", "path", strings.Repeat("x", detailBudget))
+	held.log.Info("short")
+	if len(held.records) != 0 || held.dropped != 2 {
+		t.Errorf("held %d records and dropped %d, want none held and both dropped", len(held.records), held.dropped)
+	}
+}
+
+// TestScanLog_a_held_record_costs_about_its_estimate measures what holding a
+// kept record costs, the figure docs/monitoring.md gives per affected path, and
+// bounds it by the budget's own estimate.
+func TestScanLog_a_held_record_costs_about_its_estimate(t *testing.T) {
+	const n = 4096
+	held := newScanLog(slog.NewTextHandler(io.Discard, nil))
+	paths := make([]string, n)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("certs/issuer-%04d/site.crt", i)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	for _, p := range paths {
+		held.keep.Warn(unreadablePathsMsg, attrCondition, condUnreadablePath, "path", p, "remediation", inputPermRemediation)
+	}
+	runtime.ReadMemStats(&after)
+	perRecord := int(after.TotalAlloc-before.TotalAlloc) / n
+	estimate := recordBytes(&held.records[0].record)
+	t.Logf("one held record: %d bytes allocated, estimate %d", perRecord, estimate)
+	if perRecord > 4*estimate {
+		t.Errorf("one held record allocates %d bytes, more than 4 times the %d-byte estimate", perRecord, estimate)
 	}
 }
 

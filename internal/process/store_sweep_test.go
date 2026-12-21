@@ -20,8 +20,7 @@ import (
 // log contract, which is the ONLY observable output of the sweep for three
 // conditions that never reach ScanResult or the health marker: a sweep that
 // aborted, candidates that could not be inspected or unlinked, and output
-// sub-paths the sweep could not enter. A shutdown abort must stay at Debug so a
-// normal container stop never pages, every other abort is a Warn, and the two
+// sub-paths the sweep could not enter. Every abort is a Warn, and the two
 // steady-state misconfiguration counters must reach the default level with their
 // count and a remediation hint (they are the only signal that atomic-write
 // artifacts are accumulating in /output).

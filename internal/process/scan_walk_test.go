@@ -33,7 +33,7 @@ func TestScanWalkVisit_classifies_walk_errors(t *testing.T) {
 
 	t.Run("an error at the root aborts the walk", func(t *testing.T) {
 		t.Parallel()
-		sw := &scanWalk{log: testLog, src: &source{}, seen: make(map[string]struct{})}
+		sw := &scanWalk{log: testLog, keep: testLog, src: &source{}, seen: make(map[string]struct{})}
 		if got := sw.visit(t.Context(), ".", nil, sentinel); !errors.Is(got, sentinel) {
 			t.Errorf("visit(\".\", err) = %v, want the walk error so the scan aborts", got)
 		}
@@ -44,7 +44,7 @@ func TestScanWalkVisit_classifies_walk_errors(t *testing.T) {
 
 	t.Run("an error below the root is counted and skipped", func(t *testing.T) {
 		t.Parallel()
-		sw := &scanWalk{log: testLog, src: &source{}, seen: make(map[string]struct{})}
+		sw := &scanWalk{log: testLog, keep: testLog, src: &source{}, seen: make(map[string]struct{})}
 		if got := sw.visit(t.Context(), "locked/tls.crt", nil, sentinel); got != nil {
 			t.Errorf("visit(\"locked/tls.crt\", err) = %v, want nil so the walk continues", got)
 		}
@@ -59,7 +59,7 @@ func TestScanWalkVisit_classifies_walk_errors(t *testing.T) {
 
 	t.Run("an ENOENT below the root is the renewal race, not an unreadable path", func(t *testing.T) {
 		t.Parallel()
-		sw := &scanWalk{log: testLog, src: &source{}, seen: make(map[string]struct{})}
+		sw := &scanWalk{log: testLog, keep: testLog, src: &source{}, seen: make(map[string]struct{})}
 		if got := sw.visit(t.Context(), "renewing", nil, fs.ErrNotExist); got != nil {
 			t.Errorf("visit(sub-path, ENOENT) = %v, want nil so the walk continues", got)
 		}
@@ -76,7 +76,7 @@ func TestScanWalkVisit_classifies_walk_errors(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		sw := &scanWalk{log: testLog, seen: make(map[string]struct{})}
+		sw := &scanWalk{log: testLog, keep: testLog, seen: make(map[string]struct{})}
 		if got := sw.visit(ctx, "anything.crt", nil, nil); !errors.Is(got, context.Canceled) {
 			t.Errorf("visit(cancelled ctx) = %v, want context.Canceled", got)
 		}
@@ -172,7 +172,7 @@ func TestScanWalkVisit_cancellation_during_conversion_aborts_the_walk(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	sw := &scanWalk{log: testLog, src: newInputSource(t, certsRoot), out: newOutputStore(t, t.TempDir()), seen: make(map[string]struct{})}
+	sw := &scanWalk{log: testLog, keep: testLog, src: newInputSource(t, certsRoot), out: newOutputStore(t, t.TempDir()), seen: make(map[string]struct{})}
 
 	got := sw.visit(&cancelAfterFirstCheck{}, "late.crt", fs.FileInfoToDirEntry(fi), nil)
 
@@ -207,7 +207,7 @@ func TestNoteUnwalkableSymlink_reports_resolution_outcomes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sw := &scanWalk{log: testLog, src: newInputSource(t, input)}
+	sw := &scanWalk{log: testLog, keep: testLog, src: newInputSource(t, input)}
 
 	for _, tt := range []struct {
 		name, wantMessage string
@@ -262,7 +262,7 @@ func TestNoteUnwalkableSymlink_stays_silent_where_nothing_is_hidden(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	sw := &scanWalk{log: testLog, src: newInputSource(t, input)}
+	sw := &scanWalk{log: testLog, keep: testLog, src: newInputSource(t, input)}
 
 	entry := func(name string) fs.DirEntry {
 		fi, lerr := os.Lstat(filepath.Join(input, name))

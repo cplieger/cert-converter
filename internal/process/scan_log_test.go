@@ -15,10 +15,10 @@ import (
 	"github.com/cplieger/go/slogx/capture"
 )
 
-// TestFailEntry_levels pins the per-entry failure level split: a failure
-// caused by shutdown stays at Debug, so stopping the container never emits an
-// operator-facing error line, while every real conversion failure is an Error
-// the log-based alerting can act on. Both cases keep the cert's relative path.
+// TestFailEntry_levels pins the per-entry failure levels: a conversion failure
+// is an Error the log-based alerting can act on, and a failure whose error only
+// looks like a cancellation is classified as what it is. Every case keeps the
+// cert's relative path.
 func TestFailEntry_levels(t *testing.T) {
 	tests := []struct {
 		err       error
@@ -99,7 +99,7 @@ func TestReadPair_distinguishes_a_missing_key_from_an_unstattable_one(t *testing
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = inHandle.Close() })
-	sw := &scanWalk{log: testLog, src: &source{root: inHandle}, observations: newObservationLog(0)}
+	sw := &scanWalk{log: testLog, keep: testLog, src: &source{root: inHandle}, observations: newObservationLog(0)}
 
 	for _, tt := range []struct {
 		certRel, keyRel, wantMsg string
@@ -362,7 +362,7 @@ func TestNoteUnreadableInput_levels(t *testing.T) {
 				t.Fatalf("setup: os.OpenRoot: %v", err)
 			}
 			t.Cleanup(func() { _ = root.Close() })
-			sw := &scanWalk{log: testLog, src: &source{root: root}}
+			sw := &scanWalk{log: testLog, keep: testLog, src: &source{root: root}}
 			logs := captureLogs(t)
 
 			if got := sw.noteUnreadableInput(logRel, tc.inputRel, tc.what, tc.err); got != tc.wantStatus {

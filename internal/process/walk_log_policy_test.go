@@ -40,7 +40,7 @@ func captureLogs(t *testing.T) *capture.Recorder {
 func TestWalkLogPolicy_per_path_lines_are_debug_only(t *testing.T) {
 	t.Run("input walk unreadable sub-path", func(t *testing.T) {
 		logs := captureLogs(t)
-		sw := &scanWalk{log: testLog, src: &source{}, seen: map[string]struct{}{}}
+		sw := &scanWalk{log: testLog, keep: testLog, src: &source{}, seen: map[string]struct{}{}}
 
 		if err := sw.visit(t.Context(), "locked", nil, errors.New("permission denied")); err != nil {
 			t.Fatalf("visit(unreadable sub-path) = %v, want nil so the rest of the tree is still walked", err)
@@ -377,7 +377,7 @@ func TestWalkLogPolicy_quiet_when_nothing_is_wrong(t *testing.T) {
 func TestLogIncompleteInputEnumeration_warns_with_the_mount_remediation(t *testing.T) {
 	const mountWarn = "orphan removal is disabled for this scan: this scan cannot prove any /output artifact is orphaned"
 	logs := captureLogs(t)
-	rp := &reaper{out: &store{log: testLog}}
+	rp := &reaper{out: &store{log: testLog, keep: testLog}}
 	rp.logIncompleteInputEnumeration(&reapContext{result: ScanResult{Total: 2, Unreadable: 1}, walkCompleted: true})
 	if got := logs.CountLevel(slog.LevelWarn, mountWarn); got != 1 {
 		t.Fatalf("logIncompleteInputEnumeration(unreadable path) logged %q, want %q once at WARN",

@@ -85,7 +85,7 @@ const reapDisabledPhrase = "orphan removal is disabled for this scan"
 // the input enumeration is incomplete, which disables orphan removal.
 func (rp *reaper) logIncompleteInputEnumeration(rc *reapContext) {
 	rp.out.reapDisabled = true
-	rp.out.log.Warn(reapDisabledPhrase+": this scan cannot prove any /output artifact is orphaned",
+	rp.out.keep.Warn(reapDisabledPhrase+": this scan cannot prove any /output artifact is orphaned",
 		"walk_completed", rc.walkCompleted, "unreadable", rc.result.Unreadable,
 		"unresolved", rc.result.Unresolved, "vanished", rc.result.Vanished,
 		"total", rc.result.Total,
@@ -117,13 +117,13 @@ func (rp *reaper) reconcile(ctx context.Context, expected map[string]struct{}, r
 			// points at /output ownership, which is the wrong diagnosis for a
 			// tree simply larger than one scan will enumerate.
 			rp.out.reapDisabled = true
-			rp.out.log.Warn(outputBudgetMsg,
+			rp.out.keep.Warn(outputBudgetMsg,
 				"error", logtext.Path(err.Error()), "dir", logtext.Path(rp.out.root.Name()),
 				"remediation", outputBudgetRemediation)
 			return 0, nil
 		}
 		rp.out.reapDisabled = true
-		rp.out.log.Warn("could not enumerate output orphans; "+reapDisabledPhrase,
+		rp.out.keep.Warn("could not enumerate output orphans; "+reapDisabledPhrase,
 			"error", logtext.Path(err.Error()), "dir", logtext.Path(rp.out.root.Name()),
 			"remediation", outputPermRemediation)
 		return 0, nil
@@ -160,7 +160,7 @@ func (rp *reaper) reportRetainedOrphans(orphaned []string, walkSafe bool) {
 	}
 	rp.out.unmatched = len(orphaned)
 	inaction, remediation := retentionProse(rp.mode, walkSafe)
-	rp.out.log.Warn(msg,
+	rp.out.keep.Warn(msg,
 		"count", len(orphaned), "paths", sampleOrphanPaths(orphaned),
 		"action", inaction,
 		"remediation", remediation)
@@ -223,7 +223,7 @@ func orphansOf(outputs []string, expected map[string]struct{}) []string {
 // deleting it — per-candidate stats under the mirror layout, a fresh /input
 // enumeration per candidate under the flat layout.
 func (rp *reaper) reapConfirmed(ctx context.Context, orphaned []string) (int, error) {
-	rp.out.log.Info(reapRecheckMsg,
+	rp.out.keep.Info(reapRecheckMsg,
 		"count", len(orphaned), "recheck_in", reapDeferral.String())
 	if err := waitBeforeReap(ctx, reapDeferral); err != nil {
 		return 0, err
@@ -398,7 +398,7 @@ func (rp *reaper) logOtherLayoutRetained(kept []string) bool {
 	if len(kept) == 0 {
 		return false
 	}
-	rp.out.log.Warn(otherLayoutRetainedMsg,
+	rp.out.keep.Warn(otherLayoutRetainedMsg,
 		"count", len(kept), "paths", sampleOrphanPaths(kept),
 		"remediation", "set OUTPUT_LAYOUT explicitly to have sync reconcile the previous layout's artifacts away, or remove them by hand")
 	return true
@@ -409,8 +409,8 @@ func (rp *reaper) logOtherLayoutRetained(kept []string) bool {
 func (rp *reaper) removeConfirmed(ctx context.Context, candidates []string) (int, error) {
 	var deleted int
 	var removedPaths, refusedPaths, otherLayout []string
-	// Deferred so all three records cover what happened on every exit from this
-	// loop, including the shutdown return below.
+	// Deferred so the three records cover every exit from this loop, the stop's
+	// included.
 	defer func() {
 		rp.logReapAudit(removedPaths)
 		rp.logReapRefusals(refusedPaths)
@@ -438,7 +438,7 @@ func (rp *reaper) removeConfirmed(ctx context.Context, candidates []string) (int
 				// same tree would answer every remaining candidate the same way,
 				// so a per-candidate repeat would only multiply the WARN.
 				rp.out.reapDisabled = true
-				rp.out.log.Warn(flatRecheckIncompleteMsg,
+				rp.out.keep.Warn(flatRecheckIncompleteMsg,
 					"removed", deleted, "remaining", len(candidates)-i,
 					"error", logtext.Path(err.Error()),
 					"remediation", recheckUnreadableRemediation)
@@ -647,7 +647,7 @@ func (rp *reaper) logReapRefusals(refused []string) {
 	if len(refused) == 0 {
 		return
 	}
-	rp.out.log.Warn(removalRefusedMsg,
+	rp.out.keep.Warn(removalRefusedMsg,
 		"count", len(refused), "paths", sampleOrphanPaths(refused),
 		"remediation", "review the per-path WARN records from this scan and repair the reported /output layout, non-regular occupant, or permissions")
 }

@@ -477,6 +477,7 @@ func TestReportDanglingLink_logs_no_target_outside_input(t *testing.T) {
 	t.Cleanup(func() { _ = root.Close() })
 	sw := &scanWalk{
 		log:      testLog,
+		keep:     testLog,
 		src:      &source{root: root},
 		standing: newStanding(),
 		facts:    map[string]entryFacts{"abs.crt": {linked: true}, "rel.crt": {linked: true}},

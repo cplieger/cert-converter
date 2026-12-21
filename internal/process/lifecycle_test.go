@@ -1323,7 +1323,7 @@ func TestContentFromCurrency_maps_every_outcome(t *testing.T) {
 			}
 			logs := captureLogs(t)
 
-			content, err := (&store{log: testLog}).contentFromCurrency(ctx, "example.com/tls.pfx", tc.res, convert.EncNameModern2023)
+			content, err := (&store{log: testLog, keep: testLog}).contentFromCurrency(ctx, "example.com/tls.pfx", tc.res, convert.EncNameModern2023)
 
 			if gotErr := err != nil; gotErr != tc.wantErr {
 				t.Fatalf("contentFromCurrency(%s) error = %v, want an error: %v", tc.res.Reason, err, tc.wantErr)
@@ -1657,7 +1657,7 @@ func TestScanWalk_streams_directories_larger_than_one_read_batch(t *testing.T) {
 		t.Fatalf("setup: os.OpenRoot: %v", err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	sw := &scanWalk{log: testLog, src: &source{root: root}, seen: make(map[string]struct{}), observations: newObservationLog(0)}
+	sw := &scanWalk{log: testLog, keep: testLog, src: &source{root: root}, seen: make(map[string]struct{}), observations: newObservationLog(0)}
 
 	if walkErr := filesafe.WalkDirInRoot(t.Context(), root, func(rel string, d fs.DirEntry, err error) error {
 		return sw.visit(t.Context(), rel, d, err)
@@ -1701,7 +1701,7 @@ func TestScanWalk_charges_an_unreadable_directory_once(t *testing.T) {
 		t.Fatalf("setup: os.OpenRoot: %v", err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	sw := &scanWalk{log: testLog, src: &source{root: root}, seen: make(map[string]struct{}), observations: newObservationLog(0)}
+	sw := &scanWalk{log: testLog, keep: testLog, src: &source{root: root}, seen: make(map[string]struct{}), observations: newObservationLog(0)}
 
 	if walkErr := filesafe.WalkDirInRoot(t.Context(), root, func(rel string, d fs.DirEntry, err error) error {
 		return sw.visit(t.Context(), rel, d, err)
@@ -2546,18 +2546,12 @@ func TestReapConfirmed_reports_refused_removals_once_per_scan_at_warn(t *testing
 	}
 }
 
-// TestReapConfirmed_audits_deletions_made_before_a_shutdown pins why the two audit
-// records are emitted from a defer rather than at the loop's normal exit: a deletion
-// that happened must not go unrecorded because the process stopped afterwards. Every
-// other shutdown case in this file deletes nothing, so the defer's whole contract had
-// no red path: a scan interrupted mid-batch would destroy private-key material with no
-// WARN-level trace, and the audit is the app's only warn-visible record of the one
-// destructive action it takes.
+// TestReapConfirmed_audits_deletions_made_before_a_shutdown pins that a deletion
+// made before the stop is audited: the audit is emitted from a defer, so a batch the
+// stop cuts short still records what it removed.
 //
-// The fixture deletes candidate one and observes the cancellation at candidate two's
-// re-check guard. live: 2 is reapConfirmed's own Err() sequence with the wait stubbed:
-// one.pfx's top-of-loop guard, one.pfx's pre-unlink guard, then two.pfx's top-of-loop
-// guard, which is the one that fires.
+// The fixture deletes one.pfx and the stop fires at two.pfx's top-of-loop guard
+// (live: 2 counts one.pfx's two guards with the wait stubbed).
 // Serial: it swaps the package's reap-wait var and slog's default.
 func TestReapConfirmed_audits_deletions_made_before_a_shutdown(t *testing.T) {
 	logs := captureLogs(t)
