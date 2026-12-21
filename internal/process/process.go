@@ -444,6 +444,10 @@ func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 	if ctx.Err() == nil {
 		out.readFoundReaches(ctx)
 	}
+	// A stop during the reach walk ends the scan as a shutdown too.
+	if walkErr == nil {
+		walkErr = ctx.Err()
+	}
 
 	s.reportVerdict(&result, out, sw, walkErr)
 	if budgetExceeded {
@@ -476,7 +480,7 @@ func (s *Scanner) reportVerdict(result *ScanResult, out *store, sw *scanWalk, wa
 		result.carryUnproven(&s.lastReported, enumerated)
 	}
 	s.lastReported = *result
-	result.FileReach = s.reportFileReach(walkErr == nil, walkErr != nil && IsShutdown(walkErr))
+	result.FileReach = s.reportFileReach(walkErr == nil && out.reachComplete, walkErr != nil && IsShutdown(walkErr))
 	if walkErr != nil {
 		return
 	}
@@ -1735,7 +1739,8 @@ func (sw *scanWalk) emit(ctx context.Context, rel string, em *emission) conversi
 		}
 	}
 	outcome := foldStatuses(statuses)
-	if outcome == statusFailed && !slices.Contains(statuses, statusFailed) {
+	// The stop wins: a refusal that overlapped it is no partial publication.
+	if outcome == statusFailed && !slices.Contains(statuses, statusFailed) && ctx.Err() == nil {
 		sw.failSource(rel, errPartialPublication.Error(), errPartialPublication)
 	}
 	switch outcome {

@@ -127,7 +127,7 @@ func cleanLocal(rel string) bool {
 func (s *store) readClaims(ctx context.Context, maxEntries int) (claims map[string]stemClaim, found bool, err error) {
 	f, fi, err := filesafe.OpenRegularInRootNoFollow(s.root, claimsFile)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist) && !errors.Is(err, filesafe.ErrRaced):
 		s.artifactGone(claimsFile)
 		return nil, false, nil
 	case errors.Is(err, filesafe.ErrSymlinkTarget), errors.Is(err, filesafe.ErrNotRegular):

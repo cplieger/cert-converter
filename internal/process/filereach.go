@@ -49,24 +49,23 @@ type fileReaches struct {
 	// probe is the start probe's prediction for a file written at the /output
 	// root, held until a scan runs to the end and its readings replace it.
 	probe *filesafe.Reach
-	files map[string]filesafe.Reach
+	// files holds every file's last reading, nil for one shown owner-only.
+	files map[string]*filesafe.Reach
 }
 
-// set records rel's reading: nil, owner-only, drops it. A nil fileReaches
-// records nothing.
+// set records rel's reading, nil for owner-only. A nil fileReaches records
+// nothing.
 func (r *fileReaches) set(rel string, reach *filesafe.Reach) {
 	if r == nil {
 		return
 	}
-	if reach == nil {
-		delete(r.files, rel)
-		return
-	}
 	if r.files == nil {
-		r.files = make(map[string]filesafe.Reach)
+		r.files = make(map[string]*filesafe.Reach)
 	}
-	r.files[rel] = *reach
-	slog.Debug(fileReachMsg, "path", logtext.Path(rel), "grant", grantOf(reach), "reach", reach.String())
+	r.files[rel] = reach
+	if reach != nil {
+		slog.Debug(fileReachMsg, "path", logtext.Path(rel), "grant", grantOf(reach), "reach", reach.String())
+	}
 }
 
 // drop forgets rel's reading: no file of cert-converter's is at rel any more.
@@ -90,7 +89,7 @@ func (r *fileReaches) keepOnly(keep func(rel string) bool) {
 	if r == nil {
 		return
 	}
-	maps.DeleteFunc(r.files, func(rel string, _ filesafe.Reach) bool { return !keep(rel) })
+	maps.DeleteFunc(r.files, func(rel string, _ *filesafe.Reach) bool { return !keep(rel) })
 }
 
 // instance is the data_reach_wide instance the readings hold: the widest of the
@@ -102,15 +101,19 @@ func (r *fileReaches) instance() *FileReach {
 	if r.probe != nil {
 		widest = &FileReach{Grant: grantOf(r.probe), Reach: *r.probe}
 	}
+	files := 0
 	for _, rel := range slices.Sorted(maps.Keys(r.files)) {
 		reach := r.files[rel]
-		grant := grantOf(&reach)
-		if widest == nil || grantRank(grant) > grantRank(widest.Grant) {
-			widest = &FileReach{Grant: grant, First: rel, Reach: reach}
+		if reach == nil {
+			continue
+		}
+		files++
+		if grant := grantOf(reach); widest == nil || grantRank(grant) > grantRank(widest.Grant) {
+			widest = &FileReach{Grant: grant, First: rel, Reach: *reach}
 		}
 	}
 	if widest != nil {
-		widest.Files = len(r.files)
+		widest.Files = files
 	}
 	return widest
 }

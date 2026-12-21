@@ -44,6 +44,9 @@ type store struct {
 	reach *fileReaches
 	// reached is every file whose reach this scan read or wrote.
 	reached map[string]struct{}
+	// reachComplete reports that this scan's reach walk listed every folder of
+	// /output (readFoundReaches).
+	reachComplete bool
 	// written is every artifact this scan wrote, whose mtime dates this scan.
 	written map[string]struct{}
 	// maxEntries is this store's per-walk entry budget for the OUTPUT tree, injected
@@ -104,6 +107,9 @@ func (s *store) writeBounded(ctx context.Context, rel string, data []byte, maxBy
 		mounts.Quiet(),
 	)
 	if err != nil {
+		// A failed rename can still have published the file, so the reach walk
+		// reads it again.
+		delete(s.reached, rel)
 		return refuseWrite(classifyWriteErrno(err), "write output: %w", stopped(ctx, err))
 	}
 	if s.written == nil {
@@ -225,7 +231,7 @@ func (s *store) inspect(ctx context.Context, rel string, want convert.Analysis,
 	// for the open below.
 	parent, base, err := filesafe.OpenParentInRoot(s.root, rel)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist) && !errors.Is(err, filesafe.ErrRaced):
 		s.artifactGone(rel)
 		return contentVerifiedStale, nil
 	case err != nil:
@@ -314,7 +320,7 @@ func contentFromCurrency(ctx context.Context, rel string, res convert.Currency,
 func (s *store) inspectRaw(ctx context.Context, rel string, want []byte) (contentState, error) {
 	parent, base, err := filesafe.OpenParentInRoot(s.root, rel)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist) && !errors.Is(err, filesafe.ErrRaced):
 		s.artifactGone(rel)
 		return contentVerifiedStale, nil
 	case err != nil:
@@ -481,6 +487,8 @@ func (s *store) newestArtifact(artifacts []string) time.Time {
 // it cannot read.
 func (s *store) readFoundReaches(ctx context.Context) {
 	found, complete := s.findOwnFiles(ctx)
+	// The record is looked up by its name whatever the walk reached.
+	found[claimsFile] = struct{}{}
 	for _, rel := range slices.Sorted(maps.Keys(found)) {
 		if _, done := s.reached[rel]; done {
 			continue
@@ -490,7 +498,8 @@ func (s *store) readFoundReaches(ctx context.Context) {
 		}
 		s.readFoundReach(rel)
 	}
-	if complete && ctx.Err() == nil {
+	s.reachComplete = complete && ctx.Err() == nil
+	if s.reachComplete {
 		s.reach.keepOnly(func(rel string) bool {
 			_, ok := found[rel]
 			return ok
@@ -511,13 +520,13 @@ func (s *store) findOwnFiles(ctx context.Context) (found map[string]struct{}, co
 		case err != nil && rel == ".":
 			return err
 		case err != nil:
-			if !errors.Is(err, fs.ErrNotExist) {
-				complete = false
-			}
+			// A folder that vanished or failed may hold files that moved: no
+			// absence is shown.
+			complete = false
 			return nil
 		case !budget.Charge():
 			return errOutputBudgetExceeded
-		case d.Type().IsRegular() && (rel == claimsFile || layout.IsOutputShape(rel, every)):
+		case d.Type().IsRegular() && layout.IsOutputShape(rel, every):
 			found[rel] = struct{}{}
 		}
 		return nil
@@ -531,24 +540,26 @@ func (s *store) findOwnFiles(ctx context.Context) (found map[string]struct{}, co
 }
 
 // readFoundReach opens the file at rel through its pinned folder without
-// following a link and takes its reach. A file gone since the walk drops its
-// reading; any other failure keeps it.
+// following a link and takes its reach. A name the pinned folder shows gone
+// drops its reading; any other failure, a folder that could not be pinned
+// included, keeps it.
 func (s *store) readFoundReach(rel string) {
 	parent, base, err := filesafe.OpenParentInRoot(s.root, rel)
-	if err == nil {
-		defer func() { _ = parent.Close() }()
-		var f *os.File
-		if f, _, err = filesafe.OpenRegularInRootNoFollow(parent, base); err == nil {
-			defer func() { _ = f.Close() }()
-			s.readReach(rel, f)
-			return
-		}
-	}
-	if errors.Is(err, fs.ErrNotExist) && !errors.Is(err, filesafe.ErrRaced) {
-		s.artifactGone(rel)
+	if err != nil {
+		slog.Debug("the folder of an /output file could not be pinned", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
 		return
 	}
-	slog.Debug("the reach of an /output file could not be read", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
+	defer func() { _ = parent.Close() }()
+	f, _, err := filesafe.OpenRegularInRootNoFollow(parent, base)
+	switch {
+	case err == nil:
+		defer func() { _ = f.Close() }()
+		s.readReach(rel, f)
+	case errors.Is(err, fs.ErrNotExist) && !errors.Is(err, filesafe.ErrRaced):
+		s.artifactGone(rel)
+	default:
+		slog.Debug("the reach of an /output file could not be read", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
+	}
 }
 
 // setAdd adds key to set, making the set when it is nil.

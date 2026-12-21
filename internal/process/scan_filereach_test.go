@@ -156,6 +156,18 @@ func TestScannerRun_a_file_it_does_not_own_gets_no_reading(t *testing.T) {
 	if res := runScans(t, scanner, 1); res.FileReach == nil || res.FileReach.Grant != grantGroup {
 		t.Errorf("a reach check that failed = FileReach %+v, want the file's last reading, grant group", res.FileReach)
 	}
+	found, foundErr = nil, nil
+	if res := runScans(t, scanner, 1); res.FileReach != nil {
+		t.Fatalf("an owner-only reading = FileReach %+v, want nil", res.FileReach)
+	}
+	foundErr = syscall.EIO
+	if res := runScans(t, scanner, 1); res.FileReach != nil {
+		t.Errorf("a reach check that failed after an owner-only reading = FileReach %+v, want nil: the last reading stands", res.FileReach)
+	}
+	found, foundErr = groupReach, nil
+	if res := runScans(t, scanner, 1); res.FileReach == nil {
+		t.Fatal("Setup: the widened file left no reading")
+	}
 	foundErr = &filesafe.NotOwnedError{Owner: 4242}
 	if res := runScans(t, scanner, 1); res.FileReach != nil || res.Unchanged != 1 || res.Converted != 0 {
 		t.Errorf("a found file not owned by the app = FileReach %+v, Unchanged %d, Converted %d; want nil, 1, 0: its content is still judged current", res.FileReach, res.Unchanged, res.Converted)
@@ -227,10 +239,18 @@ func TestScannerRun_an_orphan_removed_drops_its_reading(t *testing.T) {
 // longer finds.
 // Serial: it swaps slog.Default() and the write and check seams.
 func TestScannerRun_a_kept_orphan_keeps_being_read(t *testing.T) {
-	written, durable := groupReach, true
+	var written *filesafe.Reach
+	durable := true
 	stubWriteReach(t, &written, &durable)
-	found, foundErr := groupReach, error(nil)
-	stubFoundReach(t, &found, &foundErr)
+	orphanReach := (*filesafe.Reach)(nil)
+	prev := checkDataFile
+	checkDataFile = func(f *os.File) (*filesafe.Reach, error) {
+		if filepath.Base(f.Name()) == "live.pfx" {
+			return orphanReach, nil
+		}
+		return nil, nil
+	}
+	t.Cleanup(func() { checkDataFile = prev })
 	in, out := t.TempDir(), t.TempDir()
 	writeSelfSignedPair(t, in, "live")
 	writeSelfSignedPair(t, in, "kept")
@@ -242,15 +262,15 @@ func TestScannerRun_a_kept_orphan_keeps_being_read(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	found = otherReach
-	if res := runScans(t, scanner, 1); res.FileReach == nil || res.FileReach.Grant != grantOther || res.FileReach.Files != 2 {
-		t.Fatalf("after live's source went: FileReach %+v, want both files read again, grant other", res.FileReach)
+	orphanReach = otherReach
+	if res := runScans(t, scanner, 1); res.FileReach == nil || res.FileReach.First != "live.pfx" || res.FileReach.Files != 1 {
+		t.Fatalf("after live's source went and live.pfx widened: FileReach %+v, want live.pfx's reading", res.FileReach)
 	}
 	if err := os.Remove(filepath.Join(out, "live.pfx")); err != nil {
 		t.Fatal(err)
 	}
-	if res := runScans(t, scanner, 1); res.FileReach == nil || res.FileReach.Files != 1 || res.FileReach.First != "kept.pfx" {
-		t.Errorf("after live.pfx was removed: FileReach %+v, want kept.pfx's reading alone", res.FileReach)
+	if res := runScans(t, scanner, 1); res.FileReach != nil {
+		t.Errorf("after live.pfx was removed: FileReach %+v, want nil", res.FileReach)
 	}
 }
 
@@ -482,8 +502,9 @@ func TestReportDanglingLink_logs_no_target_outside_input(t *testing.T) {
 }
 
 // TestScannerRun_reads_the_ownership_records_reach_at_load pins the record's
-// own reading: a restarted flat scanner reads the record it finds, so a record
-// left wider than owner-only is reported though no scan writes it again.
+// own reading: a flat scanner reads the record each scan, so a record left or
+// made wider than owner-only is reported though no scan writes it again, and a
+// record removed drops its reading.
 // Serial: it swaps slog.Default() and the check seam.
 func TestScannerRun_reads_the_ownership_records_reach_at_load(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
@@ -491,17 +512,28 @@ func TestScannerRun_reads_the_ownership_records_reach_at_load(t *testing.T) {
 	_ = captureLogs(t)
 	opts := Options{Layout: outputpolicy.LayoutFlat}
 	runScans(t, newVerdictScanner(in, out, opts), 1)
+	recordReach := groupReach
 	prev := checkDataFile
 	checkDataFile = func(f *os.File) (*filesafe.Reach, error) {
 		if filepath.Base(f.Name()) == claimsFile {
-			return groupReach, nil
+			return recordReach, nil
 		}
 		return nil, nil
 	}
 	t.Cleanup(func() { checkDataFile = prev })
-	res := runScans(t, newVerdictScanner(in, out, opts), 1)
-	if res.FileReach == nil || res.FileReach.First != claimsFile || res.FileReach.Files != 1 {
-		t.Errorf("a restart over a group-readable record reports FileReach %+v, want the record's reading alone", res.FileReach)
+	scanner := newVerdictScanner(in, out, opts)
+	if res := runScans(t, scanner, 1); res.FileReach == nil || res.FileReach.First != claimsFile || res.FileReach.Grant != grantGroup {
+		t.Fatalf("a restart over a group-readable record reports FileReach %+v, want the record's reading", res.FileReach)
+	}
+	recordReach = otherReach
+	if res := runScans(t, scanner, 1); res.FileReach == nil || res.FileReach.Grant != grantOther {
+		t.Errorf("after the record widened FileReach %+v, want grant other: the record is read each scan", res.FileReach)
+	}
+	if err := os.Remove(filepath.Join(out, claimsFile)); err != nil {
+		t.Fatal(err)
+	}
+	if res := runScans(t, scanner, 1); res.FileReach != nil {
+		t.Errorf("after the record was removed FileReach %+v, want nil", res.FileReach)
 	}
 }
 
@@ -540,13 +572,77 @@ func TestScannerRun_a_failed_record_write_during_a_stop_is_no_standing_condition
 	in, out := t.TempDir(), t.TempDir()
 	writeSelfSignedPair(t, in, "live")
 	ctx, cancel := context.WithCancel(t.Context())
-	stubClaimsWrites(t, func() error {
+	writes := stubClaimsWrites(t, func() error {
 		cancel()
 		return syscall.EIO
 	})
 	logs := captureLogs(t)
-	_, _ = newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutFlat}).Run(ctx)
+	if _, err := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutFlat}).Run(ctx); !IsShutdown(err) {
+		t.Fatalf("Run = %v, want a shutdown", err)
+	}
+	if *writes != 1 {
+		t.Fatalf("the record was written %d times, want 1", *writes)
+	}
 	if got := logs.CountLevel(slog.LevelWarn, claimsUnwritableMsg); got != 0 {
 		t.Errorf("a record write that failed during a stop logged %d %q WARNs, want none; log = %q", got, claimsUnwritableMsg, logs.Messages())
+	}
+}
+
+// TestScannerRun_an_incomplete_reach_walk_keeps_the_probe pins that only a scan
+// whose reach walk listed all of /output retires the start probe's prediction:
+// an /output over the entry budget keeps it.
+// Serial: it swaps slog.Default() and the write seam.
+func TestScannerRun_an_incomplete_reach_walk_keeps_the_probe(t *testing.T) {
+	var written *filesafe.Reach
+	durable := true
+	stubWriteReach(t, &written, &durable)
+	in, out := t.TempDir(), t.TempDir()
+	writeSelfSignedPair(t, in, "live")
+	for i := range 10 {
+		if err := os.WriteFile(filepath.Join(out, "junk"+string(rune('a'+i))), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = captureLogs(t)
+	scanner := newVerdictScanner(in, out, Options{ProbeReach: otherReach, MaxScanEntries: 6, Layout: outputpolicy.LayoutMirror})
+	if res := runScans(t, scanner, 1); res.FileReach == nil || res.FileReach.Grant != grantOther || res.FileReach.Files != 0 {
+		t.Fatalf("a first scan whose reach walk stopped at the budget = FileReach %+v, want the probe's prediction", res.FileReach)
+	}
+	for i := range 10 {
+		if err := os.Remove(filepath.Join(out, "junk"+string(rune('a'+i)))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res := runScans(t, scanner, 1); res.FileReach != nil {
+		t.Errorf("a scan whose reach walk listed all of /output = FileReach %+v, want nil", res.FileReach)
+	}
+}
+
+// TestScannerRun_a_stop_during_the_reach_walk_is_a_shutdown pins that a scan the
+// stop ends during its reach walk is not reported complete.
+// Serial: it swaps slog.Default() and the check seam.
+func TestScannerRun_a_stop_during_the_reach_walk_is_a_shutdown(t *testing.T) {
+	in, out := t.TempDir(), t.TempDir()
+	writeSelfSignedPair(t, in, "live")
+	writeSelfSignedPair(t, in, "kept")
+	_ = captureLogs(t)
+	scanner := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutMirror})
+	runScans(t, scanner, 1)
+	for _, f := range []string{"live.crt", "live.key"} {
+		if err := os.Remove(filepath.Join(in, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	prev := checkDataFile
+	checkDataFile = func(f *os.File) (*filesafe.Reach, error) {
+		if filepath.Base(f.Name()) == "live.pfx" {
+			cancel()
+		}
+		return nil, nil
+	}
+	t.Cleanup(func() { checkDataFile = prev })
+	if res, err := scanner.Run(ctx); !IsShutdown(err) || res.Outcome == OutcomeComplete {
+		t.Errorf("Run with a stop during the reach walk = %v, outcome %v; want a shutdown that is not complete", err, res.Outcome)
 	}
 }

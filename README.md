@@ -98,7 +98,7 @@ Settings are environment variables, read when the container starts, so recreate 
 | `/input` | Certificate folder, read-only and searched to any depth. Must be readable by the container's user. |
 | `/output` | Converted files. Must be writable by the container's user. |
 
-Converted files are written at mode `0600`, readable by the container's user only, so the app that reads them must run as that user or as root. cert-converter warns when it finds one wider. The container opens no port unless you set `METRICS_LISTEN_ADDR`.
+Converted files are written at mode `0600`, so where the filesystem enforces modes only the container's user can read them, and the app that reads them must run as that user or as root. cert-converter warns when it finds one wider. The container opens no port unless you set `METRICS_LISTEN_ADDR`.
 
 ## Security
 
