@@ -975,24 +975,17 @@ func TestStoreRemoveOrphan_reports_a_refused_unlink_and_keeps_the_candidate(t *t
 	}
 }
 
-// TestStoreInspect_classifies_a_read_that_found_nothing_as_verified_stale pins the
-// health-routing half of inspect's read-failure arm, which is the only arm whose
-// classification decides whether a REFUSED rewrite flips health.
-//
-// An ENOENT or a non-regular occupant seen by the READ is the same fact the lstat arms
-// above classify as contentVerifiedStale: the path holds no usable bundle, so failing to
-// write one is a conversion failure however the write failed (writeOutcome is the single
-// derivation site: it grants statusUnwritable solely via artifactNotProvenWrong, whose
-// allowlist is contentUnverified alone). Every OTHER read failure stays "cannot tell" and
-// keeps the health-neutral outcome — the third row is here so the first two cannot pass
-// merely because the arm returns stale for everything.
-//
-// The read seam is the only way in: the bundle has to vanish BETWEEN inspect's classifying
-// lstat and its read, which no temp directory the suite owns can stage. want is never
-// dereferenced; the verdict is reached before any bundle is decoded.
+// TestStoreInspect_treats_a_failed_read_of_an_open_prior_as_unverified pins the
+// health-routing half of inspect's read-failure arm, which decides whether a
+// REFUSED rewrite flips health. The prior is read through the descriptor its
+// no-follow open returned, so a failed read, whatever error it carries, shows
+// nothing about what the path holds: nothing was compared, so it is
+// contentUnverified and a refused rewrite keeps the health-neutral outcome. A
+// name gone or replaced before the open is the open's verdict, pinned by the
+// non-regular prior tests.
 //
 // Runs serially: it swaps slog.Default() and the read seam.
-func TestStoreInspect_classifies_a_read_that_found_nothing_as_verified_stale(t *testing.T) {
+func TestStoreInspect_treats_a_failed_read_of_an_open_prior_as_unverified(t *testing.T) {
 	// Spelled out rather than imported from the production call site: an operator's log
 	// query keys on these words, so a silent rewording must fail here.
 	const unreadableMsg = "cannot read prior pfx; regenerating"
@@ -1009,14 +1002,14 @@ func TestStoreInspect_classifies_a_read_that_found_nothing_as_verified_stale(t *
 		outcome conversionStatus
 	}{
 		{
-			"a bundle unlinked between the lstat and the read",
-			&fs.PathError{Op: "openat", Path: "out.pfx", Err: fs.ErrNotExist},
-			contentVerifiedStale, statusFailed,
+			"a read that reports the name gone",
+			&fs.PathError{Op: "read", Path: "out.pfx", Err: fs.ErrNotExist},
+			contentUnverified, statusUnwritable,
 		},
 		{
-			"a bundle that stopped being a regular file",
-			fmt.Errorf("open prior pfx: %w", filesafe.ErrNotRegular),
-			contentVerifiedStale, statusFailed,
+			"a read that reports another kind of file",
+			fmt.Errorf("read prior pfx: %w", filesafe.ErrNotRegular),
+			contentUnverified, statusUnwritable,
 		},
 		{
 			"a bundle the volume refuses to read",

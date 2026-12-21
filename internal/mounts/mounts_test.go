@@ -305,10 +305,10 @@ func stubOutputProbe(t *testing.T, res filesafe.ProbeResult, err error) {
 }
 
 // TestWarnOutputNotWritable_probes_with_the_artifact_mode pins that the startup probe
-// asks for the same owner-only mode the converted files are written at, so a volume
-// that cannot hold that mode is refused at startup like a real write would be. The
-// options the probe receives are replayed through a real write, because a WriteOption is
-// opaque: the file that write leaves behind is what those options mean.
+// asks for the same owner-only mode the converted files are written at, so its reach
+// is what a converted file there gets, with the quiet logger and no folder creation.
+// The options the probe receives are replayed through a real write, because a
+// WriteOption is opaque: the file that write leaves behind is what those options mean.
 //
 // Serial (no t.Parallel): it swaps the probe seam.
 func TestWarnOutputNotWritable_probes_with_the_artifact_mode(t *testing.T) {

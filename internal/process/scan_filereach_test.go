@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 
+	"github.com/cplieger/cert-converter/internal/mounts"
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
 	"github.com/cplieger/go/filesafe"
 )
@@ -75,6 +77,10 @@ func TestScannerRun_reports_the_file_reach_as_one_standing_condition(t *testing.
 		}
 	}
 
+	if countRecords(logs, slog.LevelDebug, fileReachMsg, "path", "live.pfx") == 0 {
+		t.Errorf("no per-file DEBUG reading for live.pfx; log = %q", logs.Messages())
+	}
+
 	found = otherReach
 	if res := runScans(t, scanner, 1); res.FileReach == nil || res.FileReach.Grant != grantOther {
 		t.Fatalf("after the found file widened FileReach = %+v, want grant other", res.FileReach)
@@ -96,8 +102,11 @@ func TestScannerRun_reports_the_file_reach_as_one_standing_condition(t *testing.
 // seed: New logs the probe's reach at once, with no file, a scan that could not
 // open /output carries it, and the first scan that runs to the end replaces it
 // with its own readings.
-// Serial: it swaps slog.Default().
+// Serial: it swaps slog.Default() and the write seam.
 func TestScannerRun_the_probe_prediction_holds_until_a_complete_scan(t *testing.T) {
+	var written *filesafe.Reach
+	durable := true
+	stubWriteReach(t, &written, &durable)
 	in := t.TempDir()
 	writeSelfSignedPair(t, in, "live")
 	missing := filepath.Join(t.TempDir(), "output")
@@ -128,7 +137,8 @@ func TestScannerRun_the_probe_prediction_holds_until_a_complete_scan(t *testing.
 
 // TestScannerRun_a_file_it_does_not_own_gets_no_reading pins the ErrNotOwned
 // branch: a found file the app's user does not own is not its file, so it gets no
-// reading and a reading it had is dropped.
+// reading and a reading it had is dropped, while a check that merely failed keeps
+// the last reading.
 // Serial: it swaps slog.Default() and the write and check seams.
 func TestScannerRun_a_file_it_does_not_own_gets_no_reading(t *testing.T) {
 	written, durable := groupReach, true
@@ -142,9 +152,13 @@ func TestScannerRun_a_file_it_does_not_own_gets_no_reading(t *testing.T) {
 	if res := runScans(t, scanner, 1); res.FileReach == nil {
 		t.Fatal("Setup: the first scan's write left no reading")
 	}
+	foundErr = syscall.EIO
+	if res := runScans(t, scanner, 1); res.FileReach == nil || res.FileReach.Grant != grantGroup {
+		t.Errorf("a reach check that failed = FileReach %+v, want the file's last reading, grant group", res.FileReach)
+	}
 	foundErr = &filesafe.NotOwnedError{Owner: 4242}
-	if res := runScans(t, scanner, 1); res.FileReach != nil {
-		t.Errorf("a found file not owned by the app reports FileReach %+v, want nil", res.FileReach)
+	if res := runScans(t, scanner, 1); res.FileReach != nil || res.Unchanged != 1 || res.Converted != 0 {
+		t.Errorf("a found file not owned by the app = FileReach %+v, Unchanged %d, Converted %d; want nil, 1, 0: its content is still judged current", res.FileReach, res.Unchanged, res.Converted)
 	}
 }
 
@@ -207,32 +221,36 @@ func TestScannerRun_an_orphan_removed_drops_its_reading(t *testing.T) {
 	}
 }
 
-// TestScannerRun_a_kept_orphan_drops_its_reading pins forgetUnmanaged: a scan
-// that saw the whole tree no longer vouches for a file no source expects, while
-// the flat ownership record keeps its reading.
+// TestScannerRun_a_kept_orphan_keeps_being_read pins the reach pass: a file no
+// source reaches any more, kept by the warn lifecycle, is still read each scan,
+// and a scan whose walk listed the whole tree drops the reading of a file it no
+// longer finds.
 // Serial: it swaps slog.Default() and the write and check seams.
-func TestScannerRun_a_kept_orphan_drops_its_reading(t *testing.T) {
+func TestScannerRun_a_kept_orphan_keeps_being_read(t *testing.T) {
 	written, durable := groupReach, true
 	stubWriteReach(t, &written, &durable)
-	var found *filesafe.Reach
-	var foundErr error
+	found, foundErr := groupReach, error(nil)
 	stubFoundReach(t, &found, &foundErr)
 	in, out := t.TempDir(), t.TempDir()
 	writeSelfSignedPair(t, in, "live")
 	writeSelfSignedPair(t, in, "kept")
 	_ = captureLogs(t)
-	scanner := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutFlat})
-	if res := runScans(t, scanner, 1); res.FileReach == nil || res.FileReach.Files != 3 {
-		t.Fatalf("Setup: FileReach = %+v, want 3 files (two artifacts and the ownership record)", res.FileReach)
-	}
+	scanner := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutMirror})
+	runScans(t, scanner, 1)
 	for _, f := range []string{"live.crt", "live.key"} {
 		if err := os.Remove(filepath.Join(in, f)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	res := runScans(t, scanner, 1)
-	if res.FileReach == nil || res.FileReach.Files != 1 || res.FileReach.First != claimsFile {
-		t.Errorf("after one source went: FileReach %+v, want only the ownership record's reading", res.FileReach)
+	found = otherReach
+	if res := runScans(t, scanner, 1); res.FileReach == nil || res.FileReach.Grant != grantOther || res.FileReach.Files != 2 {
+		t.Fatalf("after live's source went: FileReach %+v, want both files read again, grant other", res.FileReach)
+	}
+	if err := os.Remove(filepath.Join(out, "live.pfx")); err != nil {
+		t.Fatal(err)
+	}
+	if res := runScans(t, scanner, 1); res.FileReach == nil || res.FileReach.Files != 1 || res.FileReach.First != "kept.pfx" {
+		t.Errorf("after live.pfx was removed: FileReach %+v, want kept.pfx's reading alone", res.FileReach)
 	}
 }
 
@@ -256,7 +274,8 @@ func TestStoreWrite_reports_a_write_that_is_not_durable(t *testing.T) {
 // TestStoreWrite_options_create_no_folder pins why ErrModeNotStored cannot reach
 // a write: filesafe returns it from a write only when a mkdir option asks it to
 // create a folder, and the store creates its folders itself. The write's own
-// options, replayed into a missing folder, must fail and create nothing.
+// options, replayed into a missing folder, must fail and create nothing. They
+// also carry the quiet logger, so the store is the one log source for a write.
 // Serial: it swaps the write seam.
 func TestStoreWrite_options_create_no_folder(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
@@ -266,6 +285,9 @@ func TestStoreWrite_options_create_no_folder(t *testing.T) {
 	writeFileInRoot = func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 		if !replayed {
 			replayed = true
+			if !slices.Contains(opts, filesafe.WriteOption(mounts.Quiet())) {
+				t.Error("the store wrote without the quiet logger option: filesafe would report the file's reach a second time")
+			}
 			if _, err := filesafe.WriteFileInRoot(ctx, root, "missing/"+name, data, opts...); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("a write with the store's options into a missing folder = %v, want fs.ErrNotExist", err)
 			}
@@ -400,6 +422,12 @@ func TestFileReaches_instance(t *testing.T) {
 	if got := r.instance(); got == nil || got.Files != 0 {
 		t.Errorf("every file owner-only = %+v, want the probe's prediction back", got)
 	}
+	r.set("g.pfx", groupReach)
+	r.probe = otherReach
+	if got := r.instance(); got.Grant != grantOther || got.First != "" || got.Files != 1 {
+		t.Errorf("a wider probe over a group file = %+v, want the probe's grant other with 1 file", got)
+	}
+	r.drop("g.pfx")
 	r.probe = nil
 	if got := r.instance(); got != nil {
 		t.Errorf("no reading and no probe = %+v, want nil", got)
@@ -417,5 +445,108 @@ func TestGrantRank(t *testing.T) {
 				t.Errorf("grantRank(%s) = %d, want %d", g, got, i+1)
 			}
 		}
+	}
+}
+
+// TestReportDanglingLink_logs_no_target_outside_input pins that the link's
+// target, read again at the record, is logged only when it names a path inside
+// /input: a link replaced since the walk judged it can name an absolute path.
+// Serial: it swaps slog.Default().
+func TestReportDanglingLink_logs_no_target_outside_input(t *testing.T) {
+	in := t.TempDir()
+	if err := os.Symlink("/elsewhere/live.crt", filepath.Join(in, "abs.crt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("gone/live.crt", filepath.Join(in, "rel.crt")); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	sw := &scanWalk{
+		src:      &source{root: root},
+		standing: newStanding(),
+		facts:    map[string]entryFacts{"abs.crt": {linked: true}, "rel.crt": {linked: true}},
+	}
+	logs := captureLogs(t)
+	sw.reportDanglingLink("abs.crt")
+	sw.reportDanglingLink("rel.crt")
+	if countRecords(logs, slog.LevelWarn, danglingSourceMsg, "target", "/elsewhere/live.crt") != 0 {
+		t.Errorf("an absolute target was logged; log = %q", logs.Messages())
+	}
+	if countRecords(logs, slog.LevelWarn, danglingSourceMsg, "target", "gone/live.crt") != 1 {
+		t.Errorf("a target inside /input was not logged; log = %q", logs.Messages())
+	}
+}
+
+// TestScannerRun_reads_the_ownership_records_reach_at_load pins the record's
+// own reading: a restarted flat scanner reads the record it finds, so a record
+// left wider than owner-only is reported though no scan writes it again.
+// Serial: it swaps slog.Default() and the check seam.
+func TestScannerRun_reads_the_ownership_records_reach_at_load(t *testing.T) {
+	in, out := t.TempDir(), t.TempDir()
+	writeSelfSignedPair(t, in, "live")
+	_ = captureLogs(t)
+	opts := Options{Layout: outputpolicy.LayoutFlat}
+	runScans(t, newVerdictScanner(in, out, opts), 1)
+	prev := checkDataFile
+	checkDataFile = func(f *os.File) (*filesafe.Reach, error) {
+		if filepath.Base(f.Name()) == claimsFile {
+			return groupReach, nil
+		}
+		return nil, nil
+	}
+	t.Cleanup(func() { checkDataFile = prev })
+	res := runScans(t, newVerdictScanner(in, out, opts), 1)
+	if res.FileReach == nil || res.FileReach.First != claimsFile || res.FileReach.Files != 1 {
+		t.Errorf("a restart over a group-readable record reports FileReach %+v, want the record's reading alone", res.FileReach)
+	}
+}
+
+// TestScannerRun_a_refused_write_during_a_stop_is_no_standing_condition pins the
+// stop at the health-neutral write refusal: a refused rewrite of a prior that
+// could not be read logs no unwritable-artifact WARN once the stop landed.
+// Serial: it swaps slog.Default() and the read and write seams.
+func TestScannerRun_a_refused_write_during_a_stop_is_no_standing_condition(t *testing.T) {
+	in, out := t.TempDir(), t.TempDir()
+	writeSelfSignedPair(t, in, "live")
+	_ = captureLogs(t)
+	runScans(t, newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutMirror}), 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	prevRead := readBoundedFile
+	readBoundedFile = func(context.Context, *os.File, int64) ([]byte, error) { return nil, syscall.EIO }
+	t.Cleanup(func() { readBoundedFile = prevRead })
+	prevWrite := writeFileInRoot
+	writeFileInRoot = func(context.Context, *os.Root, string, []byte, ...filesafe.WriteOption) (filesafe.Result, error) {
+		cancel()
+		return filesafe.Result{}, &fs.PathError{Op: "openat", Path: "live.pfx", Err: syscall.EACCES}
+	}
+	t.Cleanup(func() { writeFileInRoot = prevWrite })
+	logs := captureLogs(t)
+	if _, err := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutMirror}).Run(ctx); !IsShutdown(err) {
+		t.Fatalf("Run = %v, want a shutdown", err)
+	}
+	if got := logs.CountLevel(slog.LevelWarn, unreplaceableArtifactMsg); got != 0 {
+		t.Errorf("a refused write during a stop logged %d %q WARNs, want none; log = %q", got, unreplaceableArtifactMsg, logs.Messages())
+	}
+}
+
+// TestScannerRun_a_failed_record_write_during_a_stop_is_no_standing_condition pins
+// the record's write, which runs past a stop: its failure then logs no WARN.
+// Serial: it swaps slog.Default() and the write seam.
+func TestScannerRun_a_failed_record_write_during_a_stop_is_no_standing_condition(t *testing.T) {
+	in, out := t.TempDir(), t.TempDir()
+	writeSelfSignedPair(t, in, "live")
+	ctx, cancel := context.WithCancel(t.Context())
+	stubClaimsWrites(t, func() error {
+		cancel()
+		return syscall.EIO
+	})
+	logs := captureLogs(t)
+	_, _ = newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutFlat}).Run(ctx)
+	if got := logs.CountLevel(slog.LevelWarn, claimsUnwritableMsg); got != 0 {
+		t.Errorf("a record write that failed during a stop logged %d %q WARNs, want none; log = %q", got, claimsUnwritableMsg, logs.Messages())
 	}
 }

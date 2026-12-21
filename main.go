@@ -427,8 +427,7 @@ func runWatcher(ctx context.Context) int {
 		FormatsExplicit:    cfg.FormatsExplicit,
 		Layout:             cfg.Layout,
 		LayoutExplicit:     cfg.LayoutExplicit,
-		// Enumerated but never converted; their artifacts stay protected from the
-		// orphan reaper, so a mistyped exclusion cannot become a deletion.
+		// Enumerated but never converted.
 		Exclude:     cfg.Exclude,
 		SecretFiles: secretFiles,
 		// internal/config owns MAX_SCAN_ENTRIES' name, default, ceiling and every

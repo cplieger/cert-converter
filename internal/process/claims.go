@@ -121,9 +121,9 @@ func cleanLocal(rel string) bool {
 	return pathinside.IsLocalName(rel) && pathinside.IsCanonical(rel)
 }
 
-// readClaims reads the stored record, opened without following a link, and
-// takes its reach as the record's reading (readReach). found is false when there
-// is none.
+// readClaims reads the stored record, opened without following a link. found is
+// false when there is none. Its reach is read with the other files'
+// (readFoundReaches), so a read a stop ends leaves no reading behind.
 func (s *store) readClaims(ctx context.Context, maxEntries int) (claims map[string]stemClaim, found bool, err error) {
 	f, fi, err := filesafe.OpenRegularInRootNoFollow(s.root, claimsFile)
 	switch {
@@ -137,7 +137,6 @@ func (s *store) readClaims(ctx context.Context, maxEntries int) (claims map[stri
 		return nil, true, err
 	}
 	defer func() { _ = f.Close() }()
-	s.readReach(claimsFile, f)
 	if fi.Size() > claimsCeiling(maxEntries) {
 		return nil, true, fmt.Errorf("%w: %d bytes, over the %d-byte ceiling", errClaimsInvalid, fi.Size(), claimsCeiling(maxEntries))
 	}
@@ -229,7 +228,9 @@ func (s *Scanner) persistClaims(ctx context.Context, out *store) {
 	}
 	if err != nil {
 		level := slog.LevelDebug
-		if s.standing.report(key, 1) {
+		// The write runs past a stop, but a failure that overlapped it is no
+		// standing condition: the stop wins.
+		if ctx.Err() == nil && s.standing.report(key, 1) {
 			level = slog.LevelWarn
 		}
 		slog.Log(context.Background(), level, claimsUnwritableMsg,

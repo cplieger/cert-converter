@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path"
+	"slices"
 	"syscall"
 	"time"
 
@@ -40,6 +42,8 @@ type store struct {
 	// reach is the reach reading of every file this app wrote or found in /output,
 	// carried across scans.
 	reach *fileReaches
+	// reached is every file whose reach this scan read or wrote.
+	reached map[string]struct{}
 	// written is every artifact this scan wrote, whose mtime dates this scan.
 	written map[string]struct{}
 	// maxEntries is this store's per-walk entry budget for the OUTPUT tree, injected
@@ -106,8 +110,9 @@ func (s *store) writeBounded(ctx context.Context, rel string, data []byte, maxBy
 		s.written = make(map[string]struct{})
 	}
 	s.written[rel] = struct{}{}
+	s.reached = setAdd(s.reached, rel)
 	s.reach.set(rel, res.Reach)
-	if !res.Durable {
+	if !res.Durable && ctx.Err() == nil {
 		slog.Warn(notDurableMsg, "path", logtext.Path(rel), "remediation", notDurableRemediation)
 	}
 	return nil
@@ -234,7 +239,7 @@ func (s *store) inspect(ctx context.Context, rel string, want convert.Analysis,
 	}
 	defer func() { _ = parent.Close() }()
 
-	f, fi, content, opened := s.openPrior(parent, base, rel, "cannot stat prior pfx; regenerating")
+	f, fi, content, opened := s.openPrior(ctx, parent, base, rel, "cannot stat prior pfx; regenerating")
 	if !opened {
 		return content, nil
 	}
@@ -251,18 +256,12 @@ func (s *store) inspect(ctx context.Context, rel string, want convert.Analysis,
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return contentUnresolved, fmt.Errorf("read prior pfx: %w", errors.Join(ctxErr, err))
 		}
-		// An ENOENT or non-regular occupant here VERIFIED the path holds no
-		// usable prior bundle, the same facts the lstat arms above classify as
-		// contentVerifiedStale, so a rewrite this app is then refused stays a
-		// conversion failure rather than a health-neutral one.
-		content := contentUnverified
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, filesafe.ErrNotRegular) {
-			content = contentVerifiedStale
-		}
+		// The file is open, so a failed read says nothing about what the path
+		// holds: nothing was compared.
 		slog.Warn("cannot read prior pfx; regenerating",
 			"path", logtext.Path(rel), "error", logtext.Path(err.Error()),
 			"remediation", outputPermRemediation)
-		return content, nil
+		return contentUnverified, nil
 	}
 
 	// CheckCurrency owns the mandatory preflight -> profile -> decode -> content
@@ -326,7 +325,7 @@ func (s *store) inspectRaw(ctx context.Context, rel string, want []byte) (conten
 	}
 	defer func() { _ = parent.Close() }()
 
-	f, fi, content, opened := s.openPrior(parent, base, rel, "cannot stat prior output; regenerating")
+	f, fi, content, opened := s.openPrior(ctx, parent, base, rel, "cannot stat prior output; regenerating")
 	if !opened {
 		return content, nil
 	}
@@ -340,14 +339,10 @@ func (s *store) inspectRaw(ctx context.Context, rel string, want []byte) (conten
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return contentUnresolved, fmt.Errorf("read prior output: %w", errors.Join(ctxErr, err))
 		}
-		content := contentUnverified
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, filesafe.ErrNotRegular) {
-			content = contentVerifiedStale
-		}
 		slog.Warn("cannot read prior output; regenerating",
 			"path", logtext.Path(rel), "error", logtext.Path(err.Error()),
 			"remediation", outputPermRemediation)
-		return content, nil
+		return contentUnverified, nil
 	}
 	if !bytes.Equal(prior, want) {
 		return contentVerifiedStale, nil
@@ -359,14 +354,18 @@ func (s *store) inspectRaw(ctx context.Context, rel string, want []byte) (conten
 // without following a link, and takes its reach as rel's reading (readReach).
 // opened is false when there is no regular file to read, with what that
 // resolves about rel's content: a missing name, a link or another kind of object
-// is no usable prior artifact, and an open refused for another cause is
-// unverified, reported under failedMsg.
-func (s *store) openPrior(parent *os.Root, base, rel, failedMsg string) (f *os.File, fi os.FileInfo, content contentState, opened bool) {
+// is no usable prior artifact, and an open refused for another cause, a name
+// replaced during the lookup included, is unverified, reported under failedMsg
+// unless ctx, the process's stop signal, has ended.
+func (s *store) openPrior(ctx context.Context, parent *os.Root, base, rel, failedMsg string) (f *os.File, fi os.FileInfo, content contentState, opened bool) {
 	f, fi, err := filesafe.OpenRegularInRootNoFollow(parent, base)
 	switch {
 	case err == nil:
 		s.readReach(rel, f)
 		return f, fi, contentUnresolved, true
+	case errors.Is(err, filesafe.ErrRaced):
+		// Checked first: a raced lookup can also match fs.ErrNotExist, and it
+		// shows nothing about the file, so its reading stays.
 	case errors.Is(err, fs.ErrNotExist):
 		s.artifactGone(rel)
 		return nil, nil, contentVerifiedStale, false
@@ -382,19 +381,22 @@ func (s *store) openPrior(parent *os.Root, base, rel, failedMsg string) (f *os.F
 			"path", logtext.Path(rel), "mode", mode.String(),
 			"remediation", "remove whatever occupies the output path; this app writes only regular files there")
 		return nil, nil, contentVerifiedStale, false
-	default:
+	}
+	if ctx.Err() == nil {
 		slog.Warn(failedMsg,
 			"path", logtext.Path(rel), "error", logtext.Path(err.Error()),
 			"remediation", outputPermRemediation)
-		return nil, nil, contentUnverified, false
 	}
+	return nil, nil, contentUnverified, false
 }
 
 // readReach takes the reach of the file f, open on rel, as rel's reading. A file
 // the app's user does not own is not this app's file: someone with write access
 // to its folder replaced it, so it gets no reading, and its content is still
-// judged as untrusted input.
+// judged as untrusted input. A check that fails keeps the reading rel had, and
+// reads unproven when it had none.
 func (s *store) readReach(rel string, f *os.File) {
+	s.reached = setAdd(s.reached, rel)
 	reach, err := checkDataFile(f)
 	switch {
 	case errors.Is(err, filesafe.ErrNotOwned):
@@ -402,7 +404,9 @@ func (s *store) readReach(rel string, f *os.File) {
 		slog.Debug("an /output file is not owned by this app's user, so its reach is not reported",
 			"path", logtext.Path(rel))
 	case err != nil:
-		s.reach.set(rel, &filesafe.Reach{Kind: filesafe.ReachUnproven})
+		if !s.reach.has(rel) {
+			s.reach.set(rel, &filesafe.Reach{Kind: filesafe.ReachUnproven})
+		}
 		slog.Debug("the reach of an /output file could not be read", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
 	default:
 		s.reach.set(rel, reach)
@@ -468,14 +472,92 @@ func (s *store) newestArtifact(artifacts []string) time.Time {
 	return newest
 }
 
-// forgetUnmanaged drops the reach readings of files no source expects any more,
-// the flat ownership record aside: this app no longer reads them, so it cannot
-// vouch for their reach. Only a scan that saw the whole tree may call it.
-func (s *store) forgetUnmanaged(expected map[string]struct{}) {
-	s.reach.keepOnly(func(rel string) bool {
-		_, ok := expected[rel]
-		return ok || rel == claimsFile
+// readFoundReaches reads the reach of every file of this app's shape in /output,
+// of any format, and of the flat ownership record, that this scan neither wrote
+// nor read: a file no source reaches this scan, an orphan kept by the lifecycle
+// or the output of a source that failed, is still a file this app wrote. A walk
+// that listed the whole tree also drops the reading of every file it did not
+// find. It logs at DEBUG only: the reconcile's own walk reports an output tree
+// it cannot read.
+func (s *store) readFoundReaches(ctx context.Context) {
+	found, complete := s.findOwnFiles(ctx)
+	for _, rel := range slices.Sorted(maps.Keys(found)) {
+		if _, done := s.reached[rel]; done {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		s.readFoundReach(rel)
+	}
+	if complete && ctx.Err() == nil {
+		s.reach.keepOnly(func(rel string) bool {
+			_, ok := found[rel]
+			return ok
+		})
+	}
+}
+
+// findOwnFiles lists the regular files of this app's shape in /output and the
+// ownership record, under the entry budget; complete reports that the walk
+// listed every folder.
+func (s *store) findOwnFiles(ctx context.Context) (found map[string]struct{}, complete bool) {
+	budget := scanbudget.NewCounter(s.maxEntries)
+	every := outputpolicy.Formats{PFX: true, PEM: true}
+	found = make(map[string]struct{})
+	complete = true
+	err := filesafe.WalkDirInRoot(ctx, s.root, func(rel string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil && rel == ".":
+			return err
+		case err != nil:
+			if !errors.Is(err, fs.ErrNotExist) {
+				complete = false
+			}
+			return nil
+		case !budget.Charge():
+			return errOutputBudgetExceeded
+		case d.Type().IsRegular() && (rel == claimsFile || layout.IsOutputShape(rel, every)):
+			found[rel] = struct{}{}
+		}
+		return nil
 	})
+	if err != nil {
+		slog.Debug("the reach walk of /output stopped; files it did not reach keep their readings",
+			"error", logtext.Path(err.Error()))
+		complete = false
+	}
+	return found, complete
+}
+
+// readFoundReach opens the file at rel through its pinned folder without
+// following a link and takes its reach. A file gone since the walk drops its
+// reading; any other failure keeps it.
+func (s *store) readFoundReach(rel string) {
+	parent, base, err := filesafe.OpenParentInRoot(s.root, rel)
+	if err == nil {
+		defer func() { _ = parent.Close() }()
+		var f *os.File
+		if f, _, err = filesafe.OpenRegularInRootNoFollow(parent, base); err == nil {
+			defer func() { _ = f.Close() }()
+			s.readReach(rel, f)
+			return
+		}
+	}
+	if errors.Is(err, fs.ErrNotExist) && !errors.Is(err, filesafe.ErrRaced) {
+		s.artifactGone(rel)
+		return
+	}
+	slog.Debug("the reach of an /output file could not be read", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
+}
+
+// setAdd adds key to set, making the set when it is nil.
+func setAdd(set map[string]struct{}, key string) map[string]struct{} {
+	if set == nil {
+		set = make(map[string]struct{})
+	}
+	set[key] = struct{}{}
+	return set
 }
 
 // writeRefusalCause names WHAT refused an /output write, as the site that refused it
@@ -758,6 +840,7 @@ func (s *store) removeOrphan(rel string) reapAttempt {
 			"remediation", outputPermRemediation)
 		return reapAttemptRefused
 	}
+	s.artifactGone(rel)
 	slog.Debug("removed orphaned output artifact", "path", logRel)
 	return reapAttemptRemoved
 }

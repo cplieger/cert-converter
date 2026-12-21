@@ -129,8 +129,10 @@ func openVolume(path string, noFollow bool) (*os.Root, error) {
 	}
 	fi, err := stat(path)
 	switch {
-	case err != nil:
+	case errors.Is(err, fs.ErrNotExist):
 		return nil, &volumeError{fault: faultMissing, cause: filesafe.ReduceOSError(err)}
+	case err != nil:
+		return nil, &volumeError{fault: faultUnopenable, cause: filesafe.ReduceOSError(err)}
 	case fi.Mode()&fs.ModeSymlink != 0:
 		return nil, &volumeError{fault: faultLinked}
 	case !fi.IsDir():

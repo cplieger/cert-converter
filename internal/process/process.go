@@ -287,7 +287,7 @@ func New(opts *Options) *Scanner {
 	}
 	// The start probe's prediction is logged now, so its warning does not wait for
 	// a first scan that may be long or never open /output.
-	s.reportFileReach(false)
+	s.reportFileReach(false, false)
 	return s
 }
 
@@ -298,12 +298,12 @@ func (s *Scanner) openScanRoots() (input, output *os.Root, err error) {
 	inputPath, outputPath := s.opts.CertsRoot, s.opts.OutRoot
 	output, err = mounts.OpenOutput(outputPath)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open output root %q: %w", outputPath, err)
+		return nil, nil, fmt.Errorf("open output root: %w", err)
 	}
 	input, err = os.OpenRoot(inputPath)
 	if err != nil {
 		_ = output.Close()
-		return nil, nil, fmt.Errorf("open input root %q: %w", inputPath, err)
+		return nil, nil, fmt.Errorf("open input root: %w", filesafe.ReduceOSError(err))
 	}
 	overlaps, err := mounts.Overlap(inputPath, outputPath)
 	if err != nil {
@@ -440,6 +440,10 @@ func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 	if walkErr == nil {
 		walkErr = reconcileErr
 	}
+	// After the reconcile, so a file it removed is not read again.
+	if ctx.Err() == nil {
+		out.readFoundReaches(ctx)
+	}
 
 	s.reportVerdict(&result, out, sw, walkErr)
 	if budgetExceeded {
@@ -472,10 +476,7 @@ func (s *Scanner) reportVerdict(result *ScanResult, out *store, sw *scanWalk, wa
 		result.carryUnproven(&s.lastReported, enumerated)
 	}
 	s.lastReported = *result
-	if wholeTree {
-		out.forgetUnmanaged(sw.expected)
-	}
-	result.FileReach = s.reportFileReach(walkErr == nil)
+	result.FileReach = s.reportFileReach(walkErr == nil, walkErr != nil && IsShutdown(walkErr))
 	if walkErr != nil {
 		return
 	}
@@ -1865,6 +1866,11 @@ const unreplaceableArtifactMsg = "prior output could not be replaced and the /ou
 // reportWriteFailure logs a failed artifact write in the register the derived
 // outcome calls for.
 func (sw *scanWalk) reportWriteFailure(logRel, outputRel string, err writeRefusal, outcome conversionStatus) {
+	if IsShutdown(err) {
+		// The stop wins: a write a stop overlapped is no standing condition.
+		failEntry(logRel, conversionFailedMsg, err, "output_path", logtext.Path(outputRel))
+		return
+	}
 	if outcome == statusUnwritable {
 		if !sw.standing.reportFor(standingKey{kind: condUnwritable, subject: outputRel}, 1, []string{logRel}) {
 			slog.Debug(unreplaceableArtifactMsg, "output_path", logtext.Path(outputRel))

@@ -237,8 +237,8 @@ func TestStartOps_serves_readyz(t *testing.T) {
 // start runs in a child process whose first scan is held at a barrier: /readyz
 // answers 503 while it is held and 200 once it is released and has ended, and
 // SIGTERM then stops the child with exit code 0. While the scan is held, the
-// metrics page already serves the start check's reading of a /output others can
-// list.
+// metrics page already serves the start probe's reading of a group-readable
+// file.
 func TestRun_serves_readyz_once_the_watcher_scanned(t *testing.T) {
 	if os.Getenv(readyzChildEnv) != "" {
 		runReadyzChild(t)

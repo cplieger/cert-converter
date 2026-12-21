@@ -30,8 +30,9 @@ type FileReach struct {
 const fileReachMsg = "a file cert-converter wrote in /output is not shown owner-only"
 
 // fileReachRemediation is the operator action for fileReachMsg.
-const fileReachRemediation = "remove the access-list entry that widens files there; on a share that does not " +
-	"enforce file modes (SMB, an NFS client mount) the reach stays unproven, which is expected there"
+const fileReachRemediation = "for a group or other grant, set the file back to mode 0600; for an access-list grant, " +
+	"remove the entry that widens files in /output; on a share that does not enforce file modes (SMB, an NFS " +
+	"client mount) the reach stays unproven, which is expected there"
 
 // The instance's id and path kind, as the condition family serves them.
 const (
@@ -42,8 +43,8 @@ const (
 // fileReaches is the reach reading of each file cert-converter wrote or found
 // in /output, by path relative to /output, for the files that read wider than
 // owner-only: a write replaces a file's reading, a file found again replaces
-// it, and a file gone drops it. A file the scan did not reach keeps its last
-// reading.
+// it, and a file shown gone drops it. A file the scan did not reach keeps its
+// last reading.
 type fileReaches struct {
 	// probe is the start probe's prediction for a file written at the /output
 	// root, held until a scan runs to the end and its readings replace it.
@@ -75,6 +76,15 @@ func (r *fileReaches) drop(rel string) {
 	}
 }
 
+// has reports whether rel holds a reading.
+func (r *fileReaches) has(rel string) bool {
+	if r == nil {
+		return false
+	}
+	_, ok := r.files[rel]
+	return ok
+}
+
 // keepOnly forgets every reading whose path keep refuses.
 func (r *fileReaches) keepOnly(keep func(rel string) bool) {
 	if r == nil {
@@ -83,17 +93,15 @@ func (r *fileReaches) keepOnly(keep func(rel string) bool) {
 	maps.DeleteFunc(r.files, func(rel string, _ filesafe.Reach) bool { return !keep(rel) })
 }
 
-// instance is the data_reach_wide instance the readings hold: the widest file
-// reading, the start probe's prediction while no scan has run to the end and no
-// file reads wider, or nil when neither shows anything beyond the owner.
+// instance is the data_reach_wide instance the readings hold: the widest of the
+// file readings and, until a scan runs to the end, the start probe's
+// prediction, so a scan that stops part way never shows a narrower grant than
+// the prediction; nil when none shows anything beyond the owner.
 func (r *fileReaches) instance() *FileReach {
-	if len(r.files) == 0 {
-		if r.probe == nil {
-			return nil
-		}
-		return &FileReach{Grant: grantOf(r.probe), Reach: *r.probe}
-	}
 	var widest *FileReach
+	if r.probe != nil {
+		widest = &FileReach{Grant: grantOf(r.probe), Reach: *r.probe}
+	}
 	for _, rel := range slices.Sorted(maps.Keys(r.files)) {
 		reach := r.files[rel]
 		grant := grantOf(&reach)
@@ -101,20 +109,26 @@ func (r *fileReaches) instance() *FileReach {
 			widest = &FileReach{Grant: grant, First: rel, Reach: reach}
 		}
 	}
-	widest.Files = len(r.files)
+	if widest != nil {
+		widest.Files = len(r.files)
+	}
 	return widest
 }
 
 // reportFileReach reports the readings' instance as the standing data_reach_wide
 // condition and returns it: a WARN when it begins or its grant changes, DEBUG
 // while it holds, and the clear record once no reading is wider than owner-only.
-// A scan that ran to the end has replaced the start probe's prediction.
-func (s *Scanner) reportFileReach(complete bool) *FileReach {
+// A scan that ran to the end has replaced the start probe's prediction. A scan
+// a stop ended reports nothing: the stop wins.
+func (s *Scanner) reportFileReach(complete, stopped bool) *FileReach {
 	if complete {
 		s.fileReach.probe = nil
 	}
 	key := standingKey{kind: condDataReachWide}
 	inst := s.fileReach.instance()
+	if stopped {
+		return inst
+	}
 	if inst == nil {
 		s.standing.clear(key)
 		return nil
