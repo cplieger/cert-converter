@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path"
+	"slices"
 	"syscall"
 	"time"
 
@@ -34,11 +36,11 @@ const outputPermRemediation = "check /output ownership and permissions for the U
 // store owns every touch of the output tree.
 type store struct {
 	root *os.Root
-	// standing carries the permissive-mode conditions across scans; nil reports
-	// every finding as new.
-	standing *standing
-	// laxDirsChecked is the directories this scan has checked for a permissive mode.
-	laxDirsChecked map[string]struct{}
+	// reach is the reach reading of every file this app wrote or found in /output,
+	// carried across scans.
+	reach *fileReaches
+	// reached is every file whose reach this scan read or wrote.
+	reached map[string]struct{}
 	// written is every artifact this scan wrote, whose mtime dates this scan.
 	written map[string]struct{}
 	// maxEntries is this store's per-walk entry budget for the OUTPUT tree, injected
@@ -50,67 +52,13 @@ type store struct {
 	unmatched       int
 	reapDisabled    bool
 	otherLayoutKept bool
+	// reachComplete reports that this scan's reach walk listed every folder of
+	// /output (readFoundReaches).
+	reachComplete bool
 	// formats scopes the own-shape predicate: only artifacts the CONFIGURED
 	// formats produce are enumerated as orphan candidates, so a format switched
 	// off leaves its old artifacts untouched.
 	formats outputpolicy.Formats
-}
-
-// laxDirMsg reports an /output directory more permissive than outputDirMode: a group- or world-WRITABLE directory lets another process on
-// the shared mount unlink or replace an artifact, and a world-TRAVERSABLE one
-// exposes artifact names.
-const laxDirMsg = "the /output directory holding generated artifacts is more permissive than policy"
-
-// reportLaxDir warns when a directory between rel and the /output root carries a
-// permission bit outputDirMode does not. The root itself is judged once per scan
-// by its reach (readOutputReach), which reads access-control entries too, so its
-// mode is not judged a second way here.
-func (s *store) reportLaxDir(rel string) {
-	// Walk every ancestor below the mount root, not just the immediate parent: a
-	// folder an operator created above the leaf is reached only by walking up.
-	for dir := path.Dir(rel); dir != "."; dir = path.Dir(dir) {
-		s.reportLaxDirAt(dir)
-	}
-}
-
-// reportLaxDirAt checks one output directory once per scan: a permissive mode is
-// a standing condition keyed by the mode, cleared when the directory is found
-// tightened or gone.
-func (s *store) reportLaxDirAt(dir string) {
-	if _, done := s.laxDirsChecked[dir]; done {
-		return
-	}
-	key := standingKey{kind: condPermissiveDir, subject: dir}
-	// Lstat, not Stat: a symlink at a directory name is classified as itself,
-	// never by its target, so a linked directory is skipped rather than reported
-	// for a mode this app did not observe on the real path.
-	fi, err := s.root.Lstat(dir)
-	switch {
-	case errors.Is(err, fs.ErrNotExist), err == nil && !fi.IsDir():
-		s.standing.clear(key)
-		return
-	case err != nil:
-		return
-	}
-	if s.laxDirsChecked == nil {
-		s.laxDirsChecked = make(map[string]struct{})
-	}
-	s.laxDirsChecked[dir] = struct{}{}
-	perm := fi.Mode().Perm()
-	if !laxerThan(perm, outputDirMode) {
-		s.standing.clear(key)
-		return
-	}
-	level := slog.LevelDebug
-	if s.standing.reportState(key, 1, perm.String()) {
-		level = slog.LevelWarn
-	}
-	// dir is root-relative; the root is named alongside it, matching
-	// logOrphanWalkOutcome's own directory-level records.
-	slog.Log(context.Background(), level, laxDirMsg,
-		attrCondition, condPermissiveDir, "path", logtext.Path(dir), "dir", logtext.Path(s.root.Name()),
-		"mode", perm.String(), "want", os.FileMode(outputDirMode).String(),
-		"remediation", outputPermRemediation)
 }
 
 // writeFileInRoot is store.write's confined atomic write, indirected through a
@@ -128,9 +76,12 @@ func (s *store) writePEM(ctx context.Context, rel string, data []byte) writeRefu
 	return s.writeBounded(ctx, rel, data, convert.MaxPEMOutputBytes)
 }
 
-// writeBounded puts data at rel atomically, creating its parent directory. Every
-// touch goes through the confined root and a PINNED parent, so a symlink under
-// /output cannot redirect the write outside the mount or to another name.
+// writeBounded puts data at rel atomically, creating its parent directory, and
+// takes the written file's reach as rel's reading. Every touch goes through the
+// confined root and a PINNED parent, so a symlink under /output cannot redirect
+// the write outside the mount or to another name. A write that fails once ctx,
+// the process's stop signal, has ended carries the stop, so it reads as a
+// shutdown and never as a conversion failure.
 func (s *store) writeBounded(ctx context.Context, rel string, data []byte, maxBytes int64) writeRefusal {
 	if dir := path.Dir(rel); dir != "." {
 		if err := s.root.MkdirAll(dir, outputDirMode); err != nil {
@@ -138,30 +89,51 @@ func (s *store) writeBounded(ctx context.Context, rel string, data []byte, maxBy
 			if cause == refusalTransient {
 				cause = refusalOutputLayout
 			}
-			return refuseWrite(cause, "write output: create output directory for %q: %w", rel, err)
+			return refuseWrite(cause, "write output: create output directory for %q: %w", rel, stopped(ctx, err))
 		}
-		// MkdirAll's mode is a REQUEST, not the mode on disk: an inheritable ACL
-		// can widen it, so the directory is observed after creation rather than assumed.
-		s.reportLaxDir(rel)
 	}
 	parent, base, err := filesafe.OpenParentInRoot(s.root, rel)
 	if err != nil {
 		return refuseWrite(classifyPinRefusal(err),
-			"write output: pin output directory for %q: %w", rel, err)
+			"write output: pin output directory for %q: %w", rel, stopped(ctx, err))
 	}
 	defer func() { _ = parent.Close() }()
-	if _, err := writeFileInRoot(ctx, parent, base, data,
+	res, err := writeFileInRoot(ctx, parent, base, data,
 		filesafe.WithMode(outputFileMode),
 		filesafe.WithMaxBytes(maxBytes),
-	); err != nil {
-		return refuseWrite(classifyWriteErrno(err), "write output: %w", err)
+		mounts.Quiet(),
+	)
+	if err != nil {
+		// A failed rename can still have published the file, so the reach walk
+		// reads it again.
+		delete(s.reached, rel)
+		return refuseWrite(classifyWriteErrno(err), "write output: %w", stopped(ctx, err))
 	}
 	if s.written == nil {
 		s.written = make(map[string]struct{})
 	}
 	s.written[rel] = struct{}{}
-	s.artifactGone(rel)
+	s.reached = setAdd(s.reached, rel)
+	s.reach.set(rel, res.Reach)
+	if !res.Durable && ctx.Err() == nil {
+		slog.Warn(notDurableMsg, "path", logtext.Path(rel), "remediation", notDurableRemediation)
+	}
 	return nil
+}
+
+// notDurableMsg is the WARN for a write whose folder could not be flushed.
+const notDurableMsg = "a file was written to /output but its folder could not be flushed, so it may not survive a power loss"
+
+// notDurableRemediation is the operator action for notDurableMsg.
+const notDurableRemediation = "check the filesystem backing /output; the next write of this file flushes its folder again"
+
+// stopped is err joined with ctx's stop once ctx has ended, so IsShutdown reads
+// a failure that overlapped the stop as the stop, which wins.
+func stopped(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return errors.Join(ctxErr, err)
+	}
+	return err
 }
 
 // --- Stale-temp sweep (store-owned) ---
@@ -252,14 +224,11 @@ func (c contentState) artifactNotProvenWrong() bool {
 func (s *store) inspect(ctx context.Context, rel string, want convert.Analysis,
 	wantEncoder convert.EncoderType, password string,
 ) (contentState, error) {
-	// Asked before the bundle's own lstat too: the directory is lax whether or
-	// not a prior bundle sits in it.
-	s.reportLaxDir(rel)
 	// Pin rel's parent ONCE and address the bundle by basename through that pin
-	// for both syscalls below.
+	// for the open below.
 	parent, base, err := filesafe.OpenParentInRoot(s.root, rel)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist) && !errors.Is(err, filesafe.ErrRaced):
 		s.artifactGone(rel)
 		return contentVerifiedStale, nil
 	case err != nil:
@@ -273,27 +242,11 @@ func (s *store) inspect(ctx context.Context, rel string, want convert.Analysis,
 	}
 	defer func() { _ = parent.Close() }()
 
-	fi, err := parent.Lstat(base)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		s.artifactGone(rel)
-		return contentVerifiedStale, nil
-	case err != nil:
-		slog.Warn("cannot stat prior pfx; regenerating",
-			"path", logtext.Path(rel), "error", logtext.Path(err.Error()),
-			"remediation", outputPermRemediation)
-		return contentUnverified, nil
-	case !fi.Mode().IsRegular():
-		s.artifactGone(rel)
-		// A symlink must never be followed here, or unrelated content could
-		// satisfy the check.
-		slog.Warn("prior output path is not a regular file; regenerating",
-			"path", logtext.Path(rel), "mode", fi.Mode().String(),
-			"remediation", "remove whatever occupies the output path; this app writes only regular files there")
-		return contentVerifiedStale, nil
+	f, fi, content, opened := s.openPrior(ctx, parent, base, rel, "cannot stat prior pfx; regenerating")
+	if !opened {
+		return content, nil
 	}
-
-	s.reportLaxArtifact(rel, fi.Mode().Perm())
+	defer func() { _ = f.Close() }()
 
 	if fi.Size() > maxPFXSize {
 		slog.Warn("prior pfx exceeds the readable bound; regenerating",
@@ -301,30 +254,23 @@ func (s *store) inspect(ctx context.Context, rel string, want convert.Analysis,
 		return contentUnverified, nil
 	}
 
-	prior, err := readBoundedInRoot(ctx, parent, base, maxPFXSize)
+	prior, err := readBoundedFile(ctx, f, maxPFXSize)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return contentUnresolved, fmt.Errorf("read prior pfx: %w", errors.Join(ctxErr, err))
 		}
-		// An ENOENT or non-regular occupant here VERIFIED the path holds no
-		// usable prior bundle, the same facts the lstat arms above classify as
-		// contentVerifiedStale, so a rewrite this app is then refused stays a
-		// conversion failure rather than a health-neutral one.
-		content := contentUnverified
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, filesafe.ErrNotRegular) {
-			content = contentVerifiedStale
-		}
+		// The file is open, so a failed read says nothing about what the path
+		// holds: nothing was compared.
 		slog.Warn("cannot read prior pfx; regenerating",
 			"path", logtext.Path(rel), "error", logtext.Path(err.Error()),
 			"remediation", outputPermRemediation)
-		return content, nil
+		return contentUnverified, nil
 	}
 
 	// CheckCurrency owns the mandatory preflight -> profile -> decode -> content
 	// order; this layer only maps its typed outcome to output-tree policy.
 	res := want.CheckCurrency(prior, password, wantEncoder)
-	content, err := contentFromCurrency(ctx, rel, res, wantEncoder)
-	return content, err
+	return contentFromCurrency(ctx, rel, res, wantEncoder)
 }
 
 // contentFromCurrency turns a convert.Currency outcome into a content fact: what each
@@ -369,10 +315,9 @@ func contentFromCurrency(ctx context.Context, rel string, res convert.Currency,
 // scaffolding mirrors inspect — the same pinned parent, the same lstat arms, the
 // same bounded read — with a byte comparison where the PFX path decodes.
 func (s *store) inspectRaw(ctx context.Context, rel string, want []byte) (contentState, error) {
-	s.reportLaxDir(rel)
 	parent, base, err := filesafe.OpenParentInRoot(s.root, rel)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist) && !errors.Is(err, filesafe.ErrRaced):
 		s.artifactGone(rel)
 		return contentVerifiedStale, nil
 	case err != nil:
@@ -383,44 +328,24 @@ func (s *store) inspectRaw(ctx context.Context, rel string, want []byte) (conten
 	}
 	defer func() { _ = parent.Close() }()
 
-	fi, err := parent.Lstat(base)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		s.artifactGone(rel)
-		return contentVerifiedStale, nil
-	case err != nil:
-		slog.Warn("cannot stat prior output; regenerating",
-			"path", logtext.Path(rel), "error", logtext.Path(err.Error()),
-			"remediation", outputPermRemediation)
-		return contentUnverified, nil
-	case !fi.Mode().IsRegular():
-		s.artifactGone(rel)
-		// A symlink must never be followed here, or unrelated content could
-		// satisfy the check.
-		slog.Warn("prior output path is not a regular file; regenerating",
-			"path", logtext.Path(rel), "mode", fi.Mode().String(),
-			"remediation", "remove whatever occupies the output path; this app writes only regular files there")
-		return contentVerifiedStale, nil
+	f, fi, content, opened := s.openPrior(ctx, parent, base, rel, "cannot stat prior output; regenerating")
+	if !opened {
+		return content, nil
 	}
-
-	s.reportLaxArtifact(rel, fi.Mode().Perm())
+	defer func() { _ = f.Close() }()
 
 	if fi.Size() != int64(len(want)) {
 		return contentVerifiedStale, nil
 	}
-	prior, err := readBoundedInRoot(ctx, parent, base, convert.MaxPEMOutputBytes)
+	prior, err := readBoundedFile(ctx, f, convert.MaxPEMOutputBytes)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return contentUnresolved, fmt.Errorf("read prior output: %w", errors.Join(ctxErr, err))
 		}
-		content := contentUnverified
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, filesafe.ErrNotRegular) {
-			content = contentVerifiedStale
-		}
 		slog.Warn("cannot read prior output; regenerating",
 			"path", logtext.Path(rel), "error", logtext.Path(err.Error()),
 			"remediation", outputPermRemediation)
-		return content, nil
+		return contentUnverified, nil
 	}
 	if !bytes.Equal(prior, want) {
 		return contentVerifiedStale, nil
@@ -428,9 +353,68 @@ func (s *store) inspectRaw(ctx context.Context, rel string, want []byte) (conten
 	return contentVerifiedCurrent, nil
 }
 
-// laxArtifactMsg reports a prior artifact carrying a permission bit
-// outputFileMode does not.
-const laxArtifactMsg = "prior output is more permissive than policy; leaving its mode as found"
+// openPrior opens the prior artifact base in parent, the pinned folder of rel,
+// without following a link, and takes its reach as rel's reading (readReach).
+// opened is false when there is no regular file to read, with what that
+// resolves about rel's content: a missing name, a link or another kind of object
+// is no usable prior artifact, and an open refused for another cause, a name
+// replaced during the lookup included, is unverified, reported under failedMsg
+// unless ctx, the process's stop signal, has ended.
+func (s *store) openPrior(ctx context.Context, parent *os.Root, base, rel, failedMsg string) (f *os.File, fi os.FileInfo, content contentState, opened bool) {
+	f, fi, err := filesafe.OpenRegularInRootNoFollow(parent, base)
+	switch {
+	case err == nil:
+		s.readReach(rel, f)
+		return f, fi, contentUnresolved, true
+	case errors.Is(err, filesafe.ErrRaced):
+		// Checked first: a raced lookup can also match fs.ErrNotExist, and it
+		// shows nothing about the file, so its reading stays.
+	case errors.Is(err, fs.ErrNotExist):
+		s.artifactGone(rel)
+		return nil, nil, contentVerifiedStale, false
+	case errors.Is(err, filesafe.ErrSymlinkTarget), errors.Is(err, filesafe.ErrNotRegular):
+		s.artifactGone(rel)
+		// A symlink must never be followed here, or unrelated content could
+		// satisfy the check.
+		mode := fs.ModeSymlink
+		if notRegular, ok := errors.AsType[*filesafe.NotRegularError](err); ok {
+			mode = notRegular.Mode
+		}
+		slog.Warn("prior output path is not a regular file; regenerating",
+			"path", logtext.Path(rel), "mode", mode.String(),
+			"remediation", "remove whatever occupies the output path; this app writes only regular files there")
+		return nil, nil, contentVerifiedStale, false
+	}
+	if ctx.Err() == nil {
+		slog.Warn(failedMsg,
+			"path", logtext.Path(rel), "error", logtext.Path(err.Error()),
+			"remediation", outputPermRemediation)
+	}
+	return nil, nil, contentUnverified, false
+}
+
+// readReach takes the reach of the file f, open on rel, as rel's reading. A file
+// the app's user does not own is not this app's file: someone with write access
+// to its folder replaced it, so it gets no reading, and its content is still
+// judged as untrusted input. A check that fails keeps the reading rel had, and
+// reads unproven when it had none.
+func (s *store) readReach(rel string, f *os.File) {
+	s.reached = setAdd(s.reached, rel)
+	reach, err := checkDataFile(f)
+	switch {
+	case errors.Is(err, filesafe.ErrNotOwned):
+		s.reach.drop(rel)
+		slog.Debug("an /output file is not owned by this app's user, so its reach is not reported",
+			"path", logtext.Path(rel))
+	case err != nil:
+		if !s.reach.has(rel) {
+			s.reach.set(rel, &filesafe.Reach{Kind: filesafe.ReachUnproven})
+		}
+		slog.Debug("the reach of an /output file could not be read", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
+	default:
+		s.reach.set(rel, reach)
+	}
+}
 
 // outputPinRemediation is the operator action behind every /output LAYOUT refusal
 // (refusalOutputLayout).
@@ -445,10 +429,6 @@ const priorPinRefusedMsg = "cannot pin the output directory of a prior pfx; rege
 // ownership: this app may write /output, but the filesystem will not take the bytes.
 const outputVolumeRemediation = "check /output for free space, a quota and a read-only mount"
 
-// outputModeRemediation is the remediation for a write refused because /output would
-// not keep the new file at outputFileMode.
-var outputModeRemediation = mounts.ModeNotStoredRemediation("/output")
-
 // outputTransientRemediation is the operator action behind a refusal whose own site could
 // not attribute it to ownership, to the output tree's layout or to the volume
 // (refusalTransient): a raw filesystem I/O error, a symlink planted at the output name, or
@@ -456,31 +436,10 @@ var outputModeRemediation = mounts.ModeNotStoredRemediation("/output")
 const outputTransientRemediation = outputPermRemediation +
 	", and that no symlink is planted at the output path"
 
-// laxerThan reports whether perm carries a permission bit policy does not.
-func laxerThan(perm, policy os.FileMode) bool {
-	return perm&^policy != 0
-}
-
-// reportLaxArtifact reports a prior artifact's permissive mode as a standing
-// condition keyed by the mode, and clears it once the mode is within policy.
-func (s *store) reportLaxArtifact(rel string, perm os.FileMode) {
-	key := standingKey{kind: condPermissiveFile, subject: rel}
-	if !laxerThan(perm, outputFileMode) {
-		s.standing.clear(key)
-		return
-	}
-	level := slog.LevelDebug
-	if s.standing.reportState(key, 1, perm.String()) {
-		level = slog.LevelWarn
-	}
-	slog.Log(context.Background(), level, laxArtifactMsg,
-		attrCondition, condPermissiveFile, "path", logtext.Path(rel), "mode", perm.String(), "want", outputFileMode.String())
-}
-
-// artifactGone clears rel's permissive-mode condition: nothing this app wrote is
-// at rel any more, or a fresh write put outputFileMode there.
+// artifactGone drops rel's reach reading: no file of this app's is at rel any
+// more.
 func (s *store) artifactGone(rel string) {
-	s.standing.clear(standingKey{kind: condPermissiveFile, subject: rel})
+	s.reach.drop(rel)
 }
 
 // holdsDir reports whether /output may hold a directory at rel: one is there, or
@@ -516,29 +475,97 @@ func (s *store) newestArtifact(artifacts []string) time.Time {
 	return newest
 }
 
-// clearUnmanaged ends the permissive-mode conditions on paths no expected
-// artifact lives at or under. Only a scan that saw the whole tree may call it.
-func (s *store) clearUnmanaged(expected map[string]struct{}) {
-	dirs := make(map[string]struct{})
-	for artifact := range expected {
-		for dir := path.Dir(artifact); ; dir = path.Dir(dir) {
-			if _, ok := dirs[dir]; ok {
-				break
-			}
-			dirs[dir] = struct{}{}
-			if dir == "." {
-				break
-			}
+// readFoundReaches reads the reach of every file of this app's shape in /output,
+// of any format, and of the flat ownership record, that this scan neither wrote
+// nor read: a file no source reaches this scan, an orphan kept by the lifecycle
+// or the output of a source that failed, is still a file this app wrote. A walk
+// that listed the whole tree also drops the reading of every file it did not
+// find. It logs at DEBUG only: the reconcile's own walk reports an output tree
+// it cannot read.
+func (s *store) readFoundReaches(ctx context.Context) {
+	found, complete := s.findOwnFiles(ctx)
+	// The record is looked up by its name whatever the walk reached.
+	found[claimsFile] = struct{}{}
+	for _, rel := range slices.Sorted(maps.Keys(found)) {
+		if _, done := s.reached[rel]; done {
+			continue
 		}
+		if ctx.Err() != nil {
+			return
+		}
+		s.readFoundReach(rel)
 	}
-	s.standing.clearUnless(condPermissiveFile, func(rel string) bool {
-		_, ok := expected[rel]
-		return ok
+	s.reachComplete = complete && ctx.Err() == nil
+	if s.reachComplete {
+		s.reach.keepOnly(func(rel string) bool {
+			_, ok := found[rel]
+			return ok
+		})
+	}
+}
+
+// findOwnFiles lists the regular files of this app's shape in /output and the
+// ownership record, under the entry budget; complete reports that the walk
+// listed every folder.
+func (s *store) findOwnFiles(ctx context.Context) (found map[string]struct{}, complete bool) {
+	budget := scanbudget.NewCounter(s.maxEntries)
+	every := outputpolicy.Formats{PFX: true, PEM: true}
+	found = make(map[string]struct{})
+	complete = true
+	err := filesafe.WalkDirInRoot(ctx, s.root, func(rel string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil && rel == ".":
+			return err
+		case err != nil:
+			// A folder that vanished or failed may hold files that moved: no
+			// absence is shown.
+			complete = false
+			return nil
+		case !budget.Charge():
+			return errOutputBudgetExceeded
+		case d.Type().IsRegular() && layout.IsOutputShape(rel, every):
+			found[rel] = struct{}{}
+		}
+		return nil
 	})
-	s.standing.clearUnless(condPermissiveDir, func(dir string) bool {
-		_, ok := dirs[dir]
-		return ok
-	})
+	if err != nil {
+		slog.Debug("the reach walk of /output stopped; files it did not reach keep their readings",
+			"error", logtext.Path(err.Error()))
+		complete = false
+	}
+	return found, complete
+}
+
+// readFoundReach opens the file at rel through its pinned folder without
+// following a link and takes its reach. A name the pinned folder shows gone
+// drops its reading; any other failure, a folder that could not be pinned
+// included, keeps it.
+func (s *store) readFoundReach(rel string) {
+	parent, base, err := filesafe.OpenParentInRoot(s.root, rel)
+	if err != nil {
+		slog.Debug("the folder of an /output file could not be pinned", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
+		return
+	}
+	defer func() { _ = parent.Close() }()
+	f, _, err := filesafe.OpenRegularInRootNoFollow(parent, base)
+	switch {
+	case err == nil:
+		defer func() { _ = f.Close() }()
+		s.readReach(rel, f)
+	case errors.Is(err, fs.ErrNotExist) && !errors.Is(err, filesafe.ErrRaced):
+		s.artifactGone(rel)
+	default:
+		slog.Debug("the reach of an /output file could not be read", "path", logtext.Path(rel), "error", logtext.Path(err.Error()))
+	}
+}
+
+// setAdd adds key to set, making the set when it is nil.
+func setAdd(set map[string]struct{}, key string) map[string]struct{} {
+	if set == nil {
+		set = make(map[string]struct{})
+	}
+	set[key] = struct{}{}
+	return set
 }
 
 // writeRefusalCause names WHAT refused an /output write, as the site that refused it
@@ -560,9 +587,6 @@ const (
 	refusalOutputLayout
 	// refusalVolume: the volume will not take the bytes (EROFS / ENOSPC / EDQUOT).
 	refusalVolume
-	// refusalModeNotStored: the volume will not keep a new file at outputFileMode
-	// (filesafe.ErrModeNotStored), typically a default ACL that widens it.
-	refusalModeNotStored
 	// refusalTransient: the write failed for something that is NOT a steady-state
 	// condition of the operator's volume — a transient I/O error, an artifact
 	// above maxPFXSize, or a symlink at the output name.
@@ -585,8 +609,6 @@ func (c writeRefusalCause) remediation() string {
 		return outputPinRemediation
 	case refusalVolume:
 		return outputVolumeRemediation
-	case refusalModeNotStored:
-		return outputModeRemediation
 	case refusalTransient:
 		return outputTransientRemediation
 	default:
@@ -629,8 +651,6 @@ func refuseWrite(cause writeRefusalCause, format string, args ...any) writeRefus
 // errnos of the directory creation.
 func classifyWriteErrno(err error) writeRefusalCause {
 	switch {
-	case errors.Is(err, filesafe.ErrModeNotStored):
-		return refusalModeNotStored
 	// fs.ErrPermission covers both EPERM and EACCES: filesafe's confined write
 	// returns an *fs.PathError wrapping a syscall.Errno, and Errno.Is maps both
 	// onto fs.ErrPermission (and only those, of the ones reachable here).
@@ -653,9 +673,12 @@ func classifyPinRefusal(err error) writeRefusalCause {
 	return refusalOutputLayout
 }
 
-// readBoundedInRoot reads an artifact inside the output tree under the
+// checkDataFile reads the reach of a file this app found in the output tree.
+var checkDataFile = filesafe.CheckDataFile
+
+// readBoundedFile reads an artifact this app opened in the output tree under the
 // caller's format-specific ceiling.
-var readBoundedInRoot = filesafe.ReadBoundedInRoot
+var readBoundedFile = filesafe.ReadBoundedFile
 
 // --- Output lifecycle: the /output half ---
 
@@ -734,9 +757,8 @@ func (w *outputWalk) visit(ctx context.Context, rel string, d fs.DirEntry, err e
 		return nil
 	}
 	if d.IsDir() {
-		// The directory's own mode is not this walk's business: reportLaxDir
-		// reports it once per scan on the write side, and this walk can neither
-		// veto a deletion nor repair it.
+		// The folders below /output are part of the delivered tree: their access
+		// is the operator's, and this walk judges only what it may delete.
 		return nil
 	}
 	if !layout.IsOutputShape(rel, w.formats) {
@@ -826,6 +848,7 @@ func (s *store) removeOrphan(rel string) reapAttempt {
 			"remediation", outputPermRemediation)
 		return reapAttemptRefused
 	}
+	s.artifactGone(rel)
 	slog.Debug("removed orphaned output artifact", "path", logRel)
 	return reapAttemptRemoved
 }

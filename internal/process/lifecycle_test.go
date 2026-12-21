@@ -1166,10 +1166,10 @@ func TestScannerRun_a_stale_bundle_with_a_lax_mode_is_a_conversion_failure(t *te
 		t.Errorf("Run(stale bundle, lax mode, refused rewrite) = %+v, want Failed 1 Unwritable 0"+
 			" Converted 0: only a content-matched bundle earns the health-neutral arm", res)
 	}
-	// The lax mode is still announced: detection runs before the content read, so its
+	// The wide file is still reported: its reach is read before the content, so its
 	// absence would mean this test never reached the arm under test.
-	if got := logs.CountLevel(slog.LevelWarn, laxArtifactMsg); got != 1 {
-		t.Errorf("logged %q at WARN %d times, want exactly 1: %q", laxArtifactMsg, got, logs.Messages())
+	if got := logs.CountLevel(slog.LevelWarn, fileReachMsg); got != 1 {
+		t.Errorf("logged %q at WARN %d times, want exactly 1: %q", fileReachMsg, got, logs.Messages())
 	}
 	if got := logs.CountLevel(slog.LevelError, "conversion failed"); got != 1 {
 		t.Errorf("logged %q at ERROR %d times, want exactly 1: an unwritten renewal is a conversion"+
@@ -2798,10 +2798,6 @@ func TestLoneKeyRemediation_promises_a_reap_only_where_one_can_follow(t *testing
 func TestScannerRun_stays_quiet_when_the_shutdown_arrives_during_the_input_walk(t *testing.T) {
 	certsRoot := t.TempDir()
 	outRoot := t.TempDir()
-	// An owner-only reading, so the /output reach WARN, which a host's inherited
-	// ACL on what t.TempDir creates can draw, is not the record under test.
-	var ownerOnly *filesafe.Reach
-	stubFolderReach(t, &ownerOnly)
 	writeSelfSignedPair(t, certsRoot, "live")
 	scanner := New(&Options{
 		CertsRoot: certsRoot,
@@ -2855,12 +2851,12 @@ func TestStoreInspect_reads_a_prior_at_the_readable_bound(t *testing.T) {
 	s := newOutputStore(t, dir)
 
 	attempted := false
-	prevRead := readBoundedInRoot
-	readBoundedInRoot = func(context.Context, *os.Root, string, int64) ([]byte, error) {
+	prevRead := readBoundedFile
+	readBoundedFile = func(context.Context, *os.File, int64) ([]byte, error) {
 		attempted = true
 		return nil, errors.New("stubbed read")
 	}
-	t.Cleanup(func() { readBoundedInRoot = prevRead })
+	t.Cleanup(func() { readBoundedFile = prevRead })
 
 	logs := captureLogs(t)
 	current, err := inspectCurrent(t.Context(), s, "bound.pfx", convert.Analysis{}, convert.EncNameModern2023, "pw")

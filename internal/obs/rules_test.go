@@ -14,7 +14,6 @@ import (
 
 	"github.com/cplieger/cert-converter/internal/process"
 	"github.com/cplieger/go/apptest/alertrules"
-	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/slogx/capture"
@@ -148,9 +147,6 @@ var badScans = map[string]Scan{
 	"cleanup_degraded":         {Result: process.ScanResult{Total: 1, CleanupDegraded: true}},
 	"orphan_removal_disabled":  {Result: process.ScanResult{Total: 1, OrphanRemovalDisabled: true}},
 	"previous_layout_retained": {Result: process.ScanResult{Total: 1, PreviousLayoutRetained: true}},
-	"data_reach_wide": {Result: process.ScanResult{
-		Total: 1, Converted: 1, OutputReach: &filesafe.Reach{Kind: filesafe.ReachDir, Principals: filesafe.PrincipalOwningGroup},
-	}},
 }
 
 type timedRecord struct {
@@ -218,20 +214,12 @@ func TestLogQLStateRulesResolveOnTheNextGoodRecord(t *testing.T) {
 
 // TestLogQLStateRulesHoldThroughAnAbortedScan pins that the record of a scan
 // that could not open /input is not a good record: a standing condition the
-// previous scan found keeps its rule firing until a complete scan clears it,
-// for a scan-derived condition and for /output's reach.
-// Serial: the reach case swaps slog.Default().
+// previous scan found keeps its rule firing until a complete scan clears it.
+// Serial: it swaps slog.Default().
 func TestLogQLStateRulesHoldThroughAnAbortedScan(t *testing.T) {
 	capture.SwapDefault(t, slog.New(slog.DiscardHandler))
 	t.Run("CertConverterNoCertificateSources", func(t *testing.T) {
 		holdsThroughAbort(t, "CertConverterNoCertificateSources", "no_sources", t.TempDir())
-	})
-	t.Run("CertConverterOutputReachWide", func(t *testing.T) {
-		out := t.TempDir()
-		if err := os.Chmod(out, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		holdsThroughAbort(t, "CertConverterOutputReachWide", "data_reach_wide", out)
 	})
 }
 

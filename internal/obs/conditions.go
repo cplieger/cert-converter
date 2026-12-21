@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/cplieger/cert-converter/internal/process"
-	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/health/v2"
 	"github.com/cplieger/go/measure/v3"
 )
@@ -19,14 +18,6 @@ const (
 	codePreviousLayoutRetained = "previous_layout_retained"
 	codeCleanupDegraded        = "cleanup_degraded"
 	codeDataReachWide          = "data_reach_wide"
-)
-
-// outputReachID is the one data_reach_wide instance, the /output folder, and
-// outputReachKind its path kind: an export folder, since other services may read
-// the converted files from it.
-const (
-	outputReachID   = "data_dir:output"
-	outputReachKind = "export"
 )
 
 // codes is cert-converter's closed list of condition codes, the one list the
@@ -86,9 +77,9 @@ func conditionCollector(list health.Codes, read conditionRead) *measure.Collecto
 // conditions derives the conditions the latest reported scan holds, in codes
 // order, each since the end of the first scan of its unbroken run in this
 // process in the same state. Before the first report it holds only what the
-// start check seeded (SeedOutputReach). data_reach_wide is the one code with a
-// subject: its one configured instance is the /output folder, served at 0 while
-// it does not hold. It never fails.
+// start check seeded (SeedFileReach). data_reach_wide is the one code with a
+// subject: its one configured instance is the files the app writes in /output,
+// served at 0 while it does not hold. It never fails.
 func (r *Reporter) conditions(context.Context) ([]health.Condition, map[string][]string, error) {
 	since := r.began()
 	var active []health.Condition
@@ -99,13 +90,13 @@ func (r *Reporter) conditions(context.Context) ([]health.Condition, map[string][
 		}
 		cond := health.Condition{Code: c.Name, Level: c.Level, Since: run.at}
 		if c.Name == codeDataReachWide {
-			cond.ID = outputReachID
-			cond.Facts.SetText("path_kind", outputReachKind)
+			cond.ID = process.FileReachID
+			cond.Facts.SetText("path_kind", process.FileReachKind)
 			cond.Facts.SetText("grant", health.Text(run.state))
 		}
 		active = append(active, cond)
 	}
-	return active, map[string][]string{health.DataReachWide().Subject: {outputReachID}}, nil
+	return active, map[string][]string{health.DataReachWide().Subject: {process.FileReachID}}, nil
 }
 
 // conditionRun is when a held condition began and the state it holds: a grant
@@ -138,50 +129,13 @@ func standingSince(prev map[string]conditionRun, scan *Scan, at time.Time) map[s
 	return since
 }
 
-// SeedOutputReach holds the start check's reading of /output's reach until the
-// first scan reports its own, so the condition family serves it from the first
-// scrape. Call it once, before the first Report.
-func (r *Reporter) SeedOutputReach(reach *filesafe.Reach) {
-	since := standingSince(nil, &Scan{Result: process.ScanResult{OutputReach: reach}}, reportClock())
+// SeedFileReach holds the data_reach_wide instance the start probe's reading
+// holds (process.Scanner.FileReach) until the first scan reports its own, so the
+// condition family serves it from the first scrape. Call it once, before the
+// first Report.
+func (r *Reporter) SeedFileReach(reach *process.FileReach) {
+	since := standingSince(nil, &Scan{Result: process.ScanResult{FileReach: reach}}, reportClock())
 	r.since.Store(&since)
-}
-
-// The grant values of health's data_reach_wide code, in the order its
-// documentation (health/docs/conditions.md) gives.
-const (
-	grantGroup, grantOther                        = "group", "other"
-	grantACLUser, grantACLGroup, grantACLEveryone = "acl_user", "acl_group", "acl_everyone"
-	grantUnproven                                 = "unproven"
-)
-
-// grantOf is data_reach_wide's grant fact for reach: the widest grant beyond the
-// owner, group or other by mode bits and acl_user, acl_group or acl_everyone by
-// access-control entry, and unproven when filesafe could not show the reach or
-// reports classes no grant names. filesafe sets the mode-bit classes only where
-// it decoded no list, so classes of both kinds read unproven too. A nil reach,
-// which holds no condition, has "".
-func grantOf(reach *filesafe.Reach) string {
-	if reach == nil {
-		return ""
-	}
-	const (
-		mode = filesafe.PrincipalGroupBits | filesafe.PrincipalOtherBits
-		list = filesafe.PrincipalNamedUser | filesafe.PrincipalNamedGroup | filesafe.PrincipalOwningGroup | filesafe.PrincipalEveryone
-	)
-	p := reach.Principals
-	switch {
-	case reach.Kind == filesafe.ReachUnproven, p == 0, p&^(mode|list) != 0, p&mode != 0 && p&list != 0:
-		return grantUnproven
-	case p&filesafe.PrincipalOtherBits != 0:
-		return grantOther
-	case p&filesafe.PrincipalGroupBits != 0:
-		return grantGroup
-	case p&filesafe.PrincipalEveryone != 0:
-		return grantACLEveryone
-	case p&(filesafe.PrincipalNamedGroup|filesafe.PrincipalOwningGroup) != 0:
-		return grantACLGroup
-	}
-	return grantACLUser
 }
 
 // began is the latest reported scan's condition runs by code, the start check's

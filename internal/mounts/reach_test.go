@@ -2,6 +2,7 @@ package mounts
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -93,77 +94,102 @@ func TestVerify_refuses_a_mount_path_replaced_before_the_open(t *testing.T) {
 	}
 }
 
-// TestVerify_returns_the_output_reach pins that Verify hands back FolderReach's
-// reading of the /output handle: a folder others can list is not owner-only.
-// Serial: it swaps slog.Default().
-func TestVerify_returns_the_output_reach(t *testing.T) {
-	out := t.TempDir()
-	chmodTo(t, out, 0o755)
-	_ = capture.Default(t)
-	reach, refusals := Verify(t.Context(), Paths{Input: t.TempDir(), Output: out})
-	if len(refusals) != 0 || reach == nil {
-		t.Fatalf("Verify(output 0755) = %v, %d refusals; want a reach and none", reach, len(refusals))
+// TestVerify_returns_the_probe_reach pins that Verify hands back the reach of
+// the probe file, what a converted file written at the /output root publishes.
+// Serial (no t.Parallel): it swaps the probe seam and slog.Default().
+func TestVerify_returns_the_probe_reach(t *testing.T) {
+	dir := t.TempDir()
+	want := &filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalOwningGroup}
+	prev := probeOutputWritable
+	probeOutputWritable = func(context.Context, *os.Root, string, ...filesafe.WriteOption) (filesafe.ProbeResult, error) {
+		return filesafe.ProbeResult{Dir: dir, Reach: want}, nil
 	}
-}
-
-// TestFolderReach pins the folder reading: an owner-only folder reads nil, a
-// folder others can list reads a reach, and a handle it cannot read reads
-// ReachUnproven, whatever the filesystem (a closed root fails its open).
-// Serial: it swaps slog.Default().
-func TestFolderReach(t *testing.T) {
+	t.Cleanup(func() { probeOutputWritable = prev })
 	logs := capture.Default(t)
-	closed, err := os.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := closed.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if got := FolderReach(closed); got == nil || got.Kind != filesafe.ReachUnproven {
-		t.Errorf("FolderReach(closed root) = %v, want ReachUnproven", got)
-	}
-	if logs.CountLevel(slog.LevelDebug, "the folder's reach could not be read") != 1 {
-		t.Errorf("the unread reach logged no DEBUG cause (logs %v)", logs.Messages())
-	}
 
-	wide := t.TempDir()
-	chmodTo(t, wide, 0o755)
-	if got := openedReach(t, wide); got == nil || got.Kind != filesafe.ReachDir || got.Principals == 0 {
-		t.Errorf("FolderReach(0755) = %v, want a directory reach naming who else can list it", got)
+	reach, refusals := Verify(t.Context(), Paths{Input: t.TempDir(), Output: dir})
+	if len(refusals) != 0 || reach != want {
+		t.Fatalf("Verify = %v, %d refusals; want the probe's reach %v and none", reach, len(refusals), want)
 	}
-
-	private := t.TempDir()
-	chmodTo(t, private, 0o700)
-	got := openedReach(t, private)
-	if got != nil && got.Principals&(filesafe.PrincipalGroupBits|filesafe.PrincipalOtherBits) != 0 {
-		t.Errorf("FolderReach(0700) = %v, want no group or other bits", got)
-	}
-	if got != nil {
-		t.Skipf("this filesystem reports %v for a 0700 folder (an inherited access-control entry): the owner-only reading is not shown here", got)
+	if logs.Len() != 0 {
+		t.Errorf("Verify logged %v, want nothing: the probe's reach is the caller's to report", logs.Messages())
 	}
 }
 
-func openedReach(t *testing.T, dir string) *filesafe.Reach {
-	t.Helper()
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
+// TestVerify_reports_no_probe_outcome_after_a_stop pins that a probe that failed
+// while a stop landed reports no warning: the start ends as a shutdown.
+// Serial (no t.Parallel): it swaps the probe seam and slog.Default().
+func TestVerify_reports_no_probe_outcome_after_a_stop(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	prev := probeOutputWritable
+	probeOutputWritable = func(context.Context, *os.Root, string, ...filesafe.WriteOption) (filesafe.ProbeResult, error) {
+		cancel()
+		return filesafe.ProbeResult{Dir: dir, Phase: filesafe.ProbePhaseSync, Err: errors.New("input/output error")}, nil
 	}
-	defer func() { _ = root.Close() }()
-	return FolderReach(root)
+	t.Cleanup(func() { probeOutputWritable = prev })
+	logs := capture.Default(t)
+
+	if _, refusals := Verify(ctx, Paths{Input: t.TempDir(), Output: dir}); len(refusals) != 0 {
+		t.Fatalf("Verify returned %d refusals, want none", len(refusals))
+	}
+	if n := logs.CountLevel(slog.LevelWarn, wantOutputNotWritableMsg); n != 0 {
+		t.Errorf("a probe that failed during a stop logged %d warnings, want none (logs %v)", n, logs.Messages())
+	}
 }
 
-// chmodTo sets dir's mode, skipping when the filesystem does not store it.
-func chmodTo(t *testing.T, dir string, mode os.FileMode) {
-	t.Helper()
-	if err := os.Chmod(dir, mode); err != nil {
+// TestOpenOutput_refuses_what_the_start_check_refuses pins that every scan opens
+// /output with the start check's refusals: a link, something other than a
+// directory, and a directory replaced between the check and the open. Each
+// error renders no path.
+// Serial (no t.Parallel): it swaps the openMountRoot package var.
+func TestOpenOutput_refuses_what_the_start_check_refuses(t *testing.T) {
+	base := t.TempDir()
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
 		t.Fatal(err)
 	}
-	fi, err := os.Stat(dir)
+	file := filepath.Join(base, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	replaced := t.TempDir()
+	prev := openMountRoot
+	openMountRoot = func(path string) (*os.Root, error) {
+		if path == replaced {
+			return os.OpenRoot(t.TempDir())
+		}
+		return os.OpenRoot(path)
+	}
+	t.Cleanup(func() { openMountRoot = prev })
+
+	for _, tc := range []struct {
+		name, path string
+		fault      volumeFault
+	}{
+		{"a link", link, faultLinked},
+		{"a file", file, faultNotDirectory},
+		{"a missing path", filepath.Join(base, "absent"), faultMissing},
+		{"a directory replaced before the open", replaced, faultChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := OpenOutput(tc.path)
+			if err == nil {
+				_ = root.Close()
+				t.Fatalf("OpenOutput(%s) opened it, want a refusal", tc.name)
+			}
+			var got *volumeError
+			if !errors.As(err, &got) || got.fault != tc.fault {
+				t.Errorf("OpenOutput(%s) = %v, want fault %d", tc.name, err, tc.fault)
+			}
+			if strings.Contains(err.Error(), base) || strings.Contains(err.Error(), replaced) {
+				t.Errorf("OpenOutput(%s)'s error %q renders the path", tc.name, err)
+			}
+		})
+	}
+	root, err := OpenOutput(t.TempDir())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("OpenOutput(a directory) = %v, want it opened", err)
 	}
-	if got := fi.Mode().Perm(); got != mode {
-		t.Skipf("this filesystem stored %v for a chmod to %v", got, mode)
-	}
+	_ = root.Close()
 }

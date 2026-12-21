@@ -58,8 +58,18 @@ An output whose input sits behind an unreadable folder or an unresolvable symlin
 
 ## File modes
 
-cert-converter never changes the mode of what it finds under `/output`. A folder below `/output` more permissive than `0750`, or a file more permissive than `0600`, draws a WARN naming the mode and is left as found. `/output` itself is judged by who can reach it, as [Volumes and file permissions](configuration.md#volumes-and-file-permissions) says.
+cert-converter writes every file in `/output`, the ownership record included, at mode `0600`, with the access-control entries it would inherit dropped where the filesystem allows. It reads each file's reach, who besides its owner can open it, access-control entries included:
 
-The WARN is logged when cert-converter first finds the mode, again when the mode changes and once after each restart. A `standing condition cleared` record follows once the mode is tightened or the path is gone. Tighten it yourself, because a group-writable or world-writable output folder lets any other process on that mount replace a file. A file cert-converter writes again, for example after a renewal, lands at `0600`.
+- at each write, from the file it just wrote;
+- at each scan, from every file of its shape it finds in `/output` and does not write again, an orphan the lifecycle keeps included, opened without following a link. A file the container's user does not own is not cert-converter's: someone with write access to the folder replaced it, so its reach is not reported, and its content is still checked like any other;
+- at the start, before the first scan, from the write probe: what a new file at the `/output` root would get. The first scan that runs to the end replaces that prediction with its own readings.
 
-An inherited ACL that widens new files, for example on ZFS, stops `/output` from keeping mode `0600`. So does a filesystem that does not store Unix file modes. cert-converter then writes nothing there. The startup log warns about it at once and names the fix.
+A scan that lists the whole of `/output` drops the reading of a file it no longer finds. When any file reads wider than owner-only, or its reach cannot be shown, cert-converter logs one standing WARN, `a file cert-converter wrote in /output is not shown owner-only`, with `condition=data_reach_wide`, the widest `grant`, that file's `reach`, the number of such `files` and the `first` one, relative to `/output`. Until a scan has listed the whole of `/output`, the probe's prediction counts too: while it is the widest reading, `grant` and `reach` are the probe's and there is no `first`. It is logged again when the grant changes, at Debug while it holds, and a `standing condition cleared` record follows once every file reads owner-only or is gone. Each file's reading is logged at Debug. A scan that cannot read a file keeps its last reading. cert-converter never changes the mode of a file it finds, and a file it writes again, for example after a renewal, lands at `0600`.
+
+Folders below `/output` are part of what is delivered, and their access is yours. A link at any of them is still refused, because a link could move where a private key is written.
+
+Three known limits:
+
+1. A new file has a short window after it is created, before its access list is rewritten, in which a principal that inherits access can open it.
+2. A file's reach is read once, from the file itself, before it is published or when a scan finds it. Whoever can change that file's access list, such as its owner or a holder of `WRITE_ACL` on it, can widen it after the reading, until the next scan reads it again.
+3. On a share that does not enforce file modes, such as SMB or an NFS client mount, every file reads unproven for good. That is the condition at warning level, with no shipped alert, and cert-converter keeps running.

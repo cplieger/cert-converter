@@ -1,13 +1,12 @@
 // Package mounts verifies the container's required volumes at startup -- each one
 // exists as a directory the running UID can open, /output as the directory itself
-// rather than a link to one -- reads who besides its owner can reach the output
-// volume, and probes it for write access, before any scan runs.
+// rather than a link to one -- and probes /output for write access, before any
+// scan runs. OpenOutput is the same /output open for every scan.
 package mounts
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -44,9 +43,10 @@ func (r Refusal) Log() {
 // Verify checks that every required mount already exists as a directory the
 // running UID can open, /output as the directory itself rather than a link to
 // one, and probes /output for write access on ctx, through the handle it just
-// proved openable. It returns /output's reach as FolderReach reads it from that
-// handle, and one Refusal per offending mount, with a nil reach, when either is
-// unusable: neither the reach nor a probe outcome refuses.
+// proved openable. It returns the probe file's reach, what a converted file
+// written at the /output root would publish now (nil when only its owner could
+// reach it, or when no probe file was written), and one Refusal per offending
+// mount, with a nil reach, when either is unusable: no probe outcome refuses.
 func Verify(ctx context.Context, dirs Paths) (*filesafe.Reach, []Refusal) {
 	var refusals []Refusal
 	// Both volumes are inspected before any refusal, so one startup attempt
@@ -67,46 +67,110 @@ func Verify(ctx context.Context, dirs Paths) (*filesafe.Reach, []Refusal) {
 	if len(refusals) > 0 {
 		return nil, refusals
 	}
-	// Against the guard's OWN handle, so the reach and the probe inspect the object
-	// the guard inspected instead of re-resolving the path; keeping the handle
-	// inside this function is what makes that the only possible arrangement.
-	reach := FolderReach(output)
-	warnOutputNotWritable(ctx, output)
-	return reach, nil
+	// Against the guard's OWN handle, so the probe writes into the object the guard
+	// inspected instead of re-resolving the path; keeping the handle inside this
+	// function is what makes that the only possible arrangement.
+	return warnOutputNotWritable(ctx, output), nil
+}
+
+// OpenOutput opens the /output volume at path as a confined root the way the
+// start check does: a link at path, something other than a directory, and a
+// directory replaced between the check and the open are refused, so a link put
+// at /output after the start redirects no scan. The error names what refused,
+// with its cause, and never renders path.
+func OpenOutput(path string) (*os.Root, error) {
+	return openVolume(path, true)
+}
+
+// volumeFault is what made a required volume unusable.
+type volumeFault int
+
+const (
+	faultMissing volumeFault = iota
+	faultLinked
+	faultNotDirectory
+	faultUnopenable
+	faultChanged
+)
+
+// volumeError is openVolume's refusal: the fault, and the error that showed it
+// when there is one.
+type volumeError struct {
+	cause error
+	fault volumeFault
+}
+
+func (e *volumeError) Error() string {
+	what := [...]string{
+		faultMissing:      "the volume is missing",
+		faultLinked:       "the volume is a symbolic link",
+		faultNotDirectory: "the volume is not a directory",
+		faultUnopenable:   "the volume cannot be opened",
+		faultChanged:      "the volume changed while it was checked",
+	}[e.fault]
+	if e.cause == nil {
+		return what
+	}
+	return what + ": " + e.cause.Error()
+}
+
+func (e *volumeError) Unwrap() error { return e.cause }
+
+// openVolume opens the directory at path as a confined root, without following
+// a link at path when noFollow is set. The stat decides the type BEFORE the
+// open, and must: os.OpenRoot opens the name before it fstats it, so a
+// bind-mounted FIFO here blocks in open(2) forever instead of failing ENOTDIR
+// (TestVerify_refuses_a_fifo_at_a_required_mount_path). os.OpenRoot resolves
+// path again, so the handle is compared with the directory the stat judged.
+func openVolume(path string, noFollow bool) (*os.Root, error) {
+	stat := os.Stat
+	if noFollow {
+		stat = os.Lstat
+	}
+	fi, err := stat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, &volumeError{fault: faultMissing, cause: filesafe.ReduceOSError(err)}
+	case err != nil:
+		return nil, &volumeError{fault: faultUnopenable, cause: filesafe.ReduceOSError(err)}
+	case fi.Mode()&fs.ModeSymlink != 0:
+		return nil, &volumeError{fault: faultLinked}
+	case !fi.IsDir():
+		return nil, &volumeError{fault: faultNotDirectory}
+	}
+	root, err := openMountRoot(path)
+	if err != nil {
+		return nil, &volumeError{fault: faultUnopenable, cause: filesafe.ReduceOSError(err)}
+	}
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(opened, fi) {
+		_ = root.Close()
+		return nil, &volumeError{fault: faultChanged, cause: filesafe.ReduceOSError(err)}
+	}
+	return root, nil
 }
 
 // openMount inspects one required volume and returns its confined handle, or the
-// refusal that names why it cannot be used. The stat decides the type BEFORE the
-// open, and must: os.OpenRoot opens the name before it fstats it, so a
-// bind-mounted FIFO here blocks in open(2) forever instead of failing ENOTDIR
-// (TestVerify_refuses_a_fifo_at_a_required_mount_path).
+// refusal that names why it cannot be used. /output is judged without following
+// a link at its path: where the app's writes land must not be redirectable
+// (docs/configuration.md "Volumes and file permissions"). /input is the
+// operator's read-only source, and a link there is followed.
 func openMount(role, path string) (*os.Root, *Refusal) {
+	root, err := openVolume(path, role == roleOutput)
+	if err == nil {
+		return root, nil
+	}
 	// One sanitized rendering, reused by the attribute and by the remediation that
 	// names the same mount: both are log text, and a mount path holding CR/LF or a bidi
 	// control must not reach either (logtext.Path).
 	logPath := logtext.Path(path)
-	// /output is judged without following a link at its path: where the app's
-	// writes land must not be redirectable (docs/configuration.md "Volumes and
-	// file permissions"). /input is the operator's read-only source, and a link
-	// there is followed.
-	stat := os.Stat
-	if role == roleOutput {
-		stat = os.Lstat
-	}
-	fi, statErr := stat(path)
-	if statErr == nil && fi.Mode()&fs.ModeSymlink != 0 {
+	var fault *volumeError
+	_ = errors.As(err, &fault)
+	switch fault.fault {
+	case faultLinked:
 		return nil, newRefusal("required volume is a symbolic link; refusing to start", role, logPath, nil,
 			"mount the directory itself at "+logPath+" instead of a link to it")
-	}
-	if statErr == nil && fi.IsDir() {
-		root, openErr := openMountRoot(path)
-		if openErr == nil {
-			if refusal := sameDirectory(role, logPath, root, fi); refusal != nil {
-				closeRoot(root, role)
-				return nil, refusal
-			}
-			return root, nil
-		}
+	case faultUnopenable:
 		// The access the remediation names is the access the VOLUME needs, not the
 		// access this open happened to need: an operator acts on it once, and granting
 		// /output read-only clears this refusal only to fail the write probe and every
@@ -116,22 +180,24 @@ func openMount(role, path string) (*os.Root, *Refusal) {
 		if role == roleOutput {
 			access = "read and write access"
 		}
-		return nil, newRefusal("required volume cannot be opened by this container's user; refusing to start", role, logPath, openErr,
+		return nil, newRefusal("required volume cannot be opened by this container's user; refusing to start", role, logPath, fault.cause,
 			"grant the UID in the container's `user:` "+access+" to "+logPath+", or set `user:` to the UID and GID that own it")
-	}
-	// The two causes take two remedies, chosen here beside the cause rather than
-	// left to the operator to infer from the error text.
-	remediation := "mount " + logPath + " into the container before starting it"
-	if statErr == nil {
+	case faultChanged:
+		return nil, newRefusal("required volume changed while it was checked; refusing to start", role, logPath, fault.cause,
+			"start the container again; if this repeats, find what replaces "+logPath+" inside the container")
+	case faultNotDirectory:
 		// The stat succeeded, so the path exists as a file, FIFO or device: the volume
 		// IS mounted and its SOURCE is the wrong kind of object, so repeating the
 		// missing-mount advice tells the operator to do what they already did.
-		statErr = errors.New("path exists but is not a directory")
-		remediation = "something is already mounted at " + logPath +
-			" and it is not a directory (a bind-mounted file, FIFO or device): point that " +
-			"volume's source at a directory on the host"
+		return nil, newRefusal("required volume is missing or not a directory; refusing to start", role, logPath,
+			errors.New("path exists but is not a directory"),
+			"something is already mounted at "+logPath+
+				" and it is not a directory (a bind-mounted file, FIFO or device): point that "+
+				"volume's source at a directory on the host")
+	default:
+		return nil, newRefusal("required volume is missing or not a directory; refusing to start", role, logPath, fault.cause,
+			"mount "+logPath+" into the container before starting it")
 	}
-	return nil, newRefusal("required volume is missing or not a directory; refusing to start", role, logPath, statErr, remediation)
 }
 
 // newRefusal is the refusal msg for the volume role mounted at logPath, with its
@@ -144,42 +210,8 @@ func newRefusal(msg, role, logPath string, cause error, remediation string) *Ref
 	return &Refusal{msg: msg, attrs: append(attrs, "remediation", remediation)}
 }
 
-// sameDirectory refuses a handle on another object than the directory the stat
-// judged: os.OpenRoot resolves the path again, so a mount path replaced between
-// the two is refused rather than trusted.
-func sameDirectory(role, logPath string, root *os.Root, judged os.FileInfo) *Refusal {
-	opened, err := root.Stat(".")
-	if err == nil && os.SameFile(opened, judged) {
-		return nil
-	}
-	return newRefusal("required volume changed while it was checked; refusing to start", role, logPath, err,
-		"start the container again; if this repeats, find what replaces "+logPath+" inside the container")
-}
-
-// FolderReach is who besides its owner can reach the directory root is open on,
-// as filesafe.ReachOf reads it through a handle on root's own directory: nil when
-// only its owner can. A handle it cannot open or read gives a ReachUnproven, with
-// the cause logged at DEBUG, since who can reach the folder was then not shown.
-func FolderReach(root *os.Root) *filesafe.Reach {
-	reach, err := folderReach(root)
-	if err != nil {
-		slog.Debug("the folder's reach could not be read",
-			"path", logtext.Path(root.Name()), "error", logtext.Path(err.Error()))
-		return &filesafe.Reach{Kind: filesafe.ReachUnproven}
-	}
-	return reach
-}
-
-func folderReach(root *os.Root) (*filesafe.Reach, error) {
-	f, err := root.Open(".")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	return filesafe.ReachOf(f)
-}
-
-// closeRoot releases one confined handle openMount opened.
+// closeRoot closes a handle Verify holds; a failure is logged at DEBUG, since
+// nothing acts on it.
 func closeRoot(root *os.Root, role string) {
 	if err := root.Close(); err != nil {
 		slog.Debug("failed to close a required volume's handle",
@@ -191,8 +223,8 @@ func closeRoot(root *os.Root, role string) {
 // package-var seam in the same style as main's runProbe and requiredVolumes.
 var probeOutputWritable = filesafe.ProbeWritableInRoot
 
-// ArtifactMode is the mode every converted file is written at. The startup probe asks
-// for it so a volume that cannot hold it fails at startup rather than on the first renewal.
+// ArtifactMode is the mode every converted file is written at. The startup probe
+// writes at it too, so the probe file's reach is what a converted file there gets.
 const ArtifactMode os.FileMode = 0o600
 
 // staleTempRemediation is the operator action for a probe file left behind.
@@ -201,12 +233,15 @@ const staleTempRemediation = "the unlink that would have removed it was just ref
 	"check that the UID in user: owns the output volume's host directory and that the mount is not read-only"
 
 // warnOutputNotWritable probes output write access under the running UID, through
-// the same confined handle the volume guard already proved openable. The probe
-// checks ctx, the process's stop signal, once before it creates anything; its
-// stages are single filesystem calls the OS does not make interruptible, so a stop
-// cannot shorten a wedged mount.
-func warnOutputNotWritable(ctx context.Context, root *os.Root) {
-	res, err := probeOutputWritable(ctx, root, ".", filesafe.WithMode(ArtifactMode))
+// the same confined handle the volume guard already proved openable, and returns
+// the probe file's reach. The probe checks ctx, the process's stop signal, once
+// before it creates anything; its stages are single filesystem calls the OS does
+// not make interruptible, so a stop cannot shorten a wedged mount. A stop that
+// landed while it ran ends the start as a shutdown, so the probe's outcome is
+// then not reported. The probe logs nothing itself: its reach is the caller's to
+// report.
+func warnOutputNotWritable(ctx context.Context, root *os.Root) *filesafe.Reach {
+	res, err := probeOutputWritable(ctx, root, ".", filesafe.WithMode(ArtifactMode), quiet)
 	switch {
 	case err != nil:
 		// A non-nil error means only "the probe was not attempted": a stop that
@@ -214,6 +249,9 @@ func warnOutputNotWritable(ctx context.Context, root *os.Root) {
 		// arguments above, a programming error rather than an operator condition.
 		slog.Debug("the output write probe could not be attempted",
 			"role", roleOutput, "path", logtext.Path(root.Name()), "error", logtext.Path(err.Error()))
+	case ctx.Err() != nil:
+		// The stop wins: the caller ends the start as a shutdown, so a probe
+		// outcome that overlapped the stop is not reported.
 	case res.OK():
 		// Deliberately silent: /output being usable is the expected case, and main's
 		// startup line already states the path and the UID.
@@ -222,7 +260,16 @@ func warnOutputNotWritable(ctx context.Context, root *os.Root) {
 	default:
 		warnOutputProbeTeardown(res)
 	}
+	return res.Reach
 }
+
+// quiet is the logger option for every filesafe write this app makes: the app
+// reports each reach and each fault itself, so filesafe's own records would
+// report them twice.
+var quiet = filesafe.WithLogger(slog.New(slog.DiscardHandler))
+
+// Quiet returns that logger option, for the scans' writes.
+func Quiet() filesafe.Option { return quiet }
 
 // outputNotWritableMsg is the WARN an operator acts on when /output refused the
 // probe's write.
@@ -248,9 +295,6 @@ func warnOutputRefusedWrite(res filesafe.ProbeResult) {
 		remediation = "the directory entry was accepted and the data was not, so this is not an ownership problem: " +
 			"check free space and any quota on the filesystem backing " + logRoot
 	}
-	if errors.Is(res.Err, filesafe.ErrModeNotStored) {
-		remediation = ModeNotStoredRemediation(logRoot)
-	}
 	if res.Leaked {
 		// Reachable when the write or the flush failed AND the follow-up unlink failed
 		// too: the volume is unusable and is still holding the probe file.
@@ -263,15 +307,6 @@ func warnOutputRefusedWrite(res filesafe.ProbeResult) {
 	slog.Warn(outputNotWritableMsg,
 		"role", roleOutput, "path", logRoot, "stage", res.Phase.String(), "error", logtext.Path(res.Err.Error()),
 		"uid", os.Getuid(), "gid", os.Getgid(), "remediation", remediation)
-}
-
-// ModeNotStoredRemediation is the operator action for a volume at root that would not
-// keep a new file at ArtifactMode (filesafe.ErrModeNotStored).
-func ModeNotStoredRemediation(root string) string {
-	return "the filesystem backing " + root + " did not keep mode " + fmt.Sprintf("%#o", uint32(ArtifactMode)) +
-		" on a new file, so this is not an ownership problem: remove the inheritable ACL entries that widen new " +
-		"files there (on ZFS, the inherited group@/everyone@ entries or the dataset's aclinherit setting), or " +
-		"mount a filesystem that stores Unix file modes"
 }
 
 // warnOutputProbeTeardown reports a probe whose data reached disk and whose

@@ -30,8 +30,6 @@ const (
 	condUnreadablePath     = "unreadable_path"
 	condUnresolvedSymlink  = "unresolved_symlink"
 	condConversionFailed   = "conversion_failed"
-	condPermissiveDir      = "permissive_output_dir"
-	condPermissiveFile     = "permissive_output_file"
 	condDanglingSource     = "dangling_source_link"
 	condClaimsRebuilt      = "claims_rebuilt"
 	condClaimsUnreadable   = "claims_unreadable"
@@ -215,17 +213,4 @@ func (s *standing) anyHolds(match func(key standingKey, sources []string) bool) 
 		}
 	}
 	return false
-}
-
-// clearUnless ends every condition of kind whose subject fails holds. Only a
-// scan that saw the whole tree may call it.
-func (s *standing) clearUnless(kind string, holds func(subject string) bool) {
-	if s == nil {
-		return
-	}
-	for key := range s.conditions {
-		if key.kind == kind && !holds(key.subject) {
-			s.clear(key)
-		}
-	}
 }

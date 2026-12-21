@@ -127,15 +127,13 @@ A source is skipped because it is an orphan, unchanged or excluded, or a bundle 
 
 `/output` holds the converted files and, under the flat layout, the [ownership record](output-files.md#flat-ownership-record). It must be writable by the user in `user:`. File paths follow [`OUTPUT_LAYOUT`](output-files.md#output-formats-and-layout).
 
-Mount the output folder itself at `/output`. A link there, even to a folder, stops the start with `required volume is a symbolic link; refusing to start`, because a link could move where the private keys are written. A link at `/input` is followed.
+Mount the output folder itself at `/output`. A link there, even to a folder, stops the start with `required volume is a symbolic link; refusing to start`, because a link could move where the private keys are written. Each scan opens `/output` the same way, so a link put there after the start fails that scan and nothing is written through it. A link at `/input` is followed.
 
-At the start and on each scan, cert-converter reads who besides its owner can reach `/output`, access-control entries included. When a group, other users or an entry can reach it, or when that cannot be shown, it logs `the /output folder is not shown owner-only` with a `reach` field that names who, raises the `data_reach_wide` condition and keeps running. Whether that access is acceptable is your call: if it is intended, the warning is expected. Otherwise remove the extra permissions and entries on the host folder, and the next scan clears it.
+`/output` is a delivery folder: the apps that read the converted files reach it on purpose, so cert-converter never judges who can reach the folder or the folders below it, and never needs to own it. It judges only the files it writes. Each is written `0600`, and when one is found wider than that, or its reach cannot be shown, cert-converter logs `a file cert-converter wrote in /output is not shown owner-only`, raises the `data_reach_wide` condition and keeps running. [File modes](output-files.md#file-modes) says how it reads each file and what it cannot see.
 
-Create the host output folder, owned by that user, before the first start. With the default user, run `mkdir -p /path/to/converted/output && sudo chown 1000:1000 /path/to/converted/output`. If `.env` sets `PUID` and `PGID`, use those numbers. If `/output` is not writable, the startup log says so and every conversion fails.
+Create the host output folder before the first start, with write access for that user: owning it is the simplest way. With the default user, run `mkdir -p /path/to/converted/output && sudo chown 1000:1000 /path/to/converted/output`. If `.env` sets `PUID` and `PGID`, use those numbers. If `/output` is not writable, the startup log says so and every conversion fails.
 
-Generated files are mode `0600` and the folders cert-converter creates are `0750`, all owned by that user. New files in the output folder must keep mode `0600`: if inherited ACL entries widen them there, the startup log warns, every write is refused, and the `remediation` field names the entries to remove. The app that reads them must run as the same user or as a privileged process. Group membership is not enough, because mode `0600` gives the group no read access.
-
-[File modes](output-files.md#file-modes) says what cert-converter does about a wider mode it finds in `/output`, and about a filesystem that cannot keep `0600`.
+Generated files are mode `0600` and the folders cert-converter creates are `0750`, all owned by that user. The app that reads them must run as the same user or as a privileged process. Group membership is not enough, because mode `0600` gives the group no read access.
 
 ## Commands
 

@@ -282,31 +282,6 @@ tests:
         alertname: CertConverterOutputCleanupDegraded
         exp_alerts: []
 
-  - name: CertConverterOutputReachWide holds while the condition gauge is 1
-    interval: 1m
-    input_series:
-      - series: 'cert_converter_condition{code="data_reach_wide", id="data_dir:output", job="cert-converter", instance="cc:9468"}'
-        values: "0 1x5 0x5"
-    alert_rule_test:
-      - eval_time: 0m
-        alertname: CertConverterOutputReachWide
-        exp_alerts: []
-      - eval_time: 3m
-        alertname: CertConverterOutputReachWide
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              job: cert-converter
-              instance: cc:9468
-              code: data_reach_wide
-              id: data_dir:output
-            exp_annotations:
-              summary: "The cert-converter /output folder is not shown owner-only"
-              description: "Someone besides its owner can reach /output, where the private keys are written, or that could not be shown. Health is unaffected. Expected when that access is intended; otherwise remove the extra grant. The warning record names the reach.\n"
-      - eval_time: 8m
-        alertname: CertConverterOutputReachWide
-        exp_alerts: []
-
   - name: CertConverterOrphanRemovalDisabled holds while the condition gauge is 1
     interval: 1m
     input_series:

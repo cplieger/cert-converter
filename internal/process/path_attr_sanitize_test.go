@@ -173,11 +173,11 @@ func TestErrorAttributes_are_sanitized_at_the_emit_sites(t *testing.T) {
 		if err := s.write(t.Context(), "out.pfx", []byte("prior bundle")); err != nil {
 			t.Fatalf("setup: write: %v", err)
 		}
-		prev := readBoundedInRoot
-		readBoundedInRoot = func(context.Context, *os.Root, string, int64) ([]byte, error) {
+		prev := readBoundedFile
+		readBoundedFile = func(context.Context, *os.File, int64) ([]byte, error) {
 			return nil, readErr
 		}
-		t.Cleanup(func() { readBoundedInRoot = prev })
+		t.Cleanup(func() { readBoundedFile = prev })
 		logs := captureLogs(t)
 
 		state, err := s.inspect(t.Context(), "out.pfx", convert.Analysis{}, convert.EncNameModern2023, "pw")

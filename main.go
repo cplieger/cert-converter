@@ -232,6 +232,10 @@ var runProbe = func(path string, maxAge time.Duration) {
 // requiredVolumes is the ONE statement of this container's mount set: the paths
 // the startup guard proves openable, and the same paths the scanner, the watcher
 // and the startup line then use.
+// verifyVolumes is mounts.Verify, a seam: no test filesystem makes the probe's
+// own reach wide.
+var verifyVolumes = mounts.Verify
+
 var requiredVolumes = mounts.Paths{
 	Input:  certsRootDir,
 	Output: outputDir,
@@ -332,17 +336,17 @@ func run() int {
 	// once-per-process-start startup line into one on every healthcheck.
 	config.WarnInvalidLogLevel()
 
-	// Caught before the first start-up step, so a stop during start-up ends the
-	// process through runWatcher's shutdown record instead of the signal's
-	// default action.
+	// Caught after the logger and the log-level check and before runWatcher's
+	// first start-up step, so a stop during start-up ends the process through
+	// runWatcher's shutdown record instead of the signal's default action.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return runWatcher(ctx)
 }
 
 // runWatcher starts the watcher under ctx, the process's stop signal, and runs
-// it until ctx ends: the configuration, the volume check, the ops listener, then
-// the watch loop. A failed configuration load, the volume check's result and a
+// it until ctx ends: the configuration, the volume check, the scanner, the ops
+// listener, then the watch loop. A failed configuration load, the volume check's result and a
 // failed bind each yield to an ended ctx once they return: the start ends as a
 // shutdown, never a refusal. The stop wins, so a fault that lands in the same
 // instant as a stop is reported at the next start if it persists.
@@ -390,11 +394,11 @@ func runWatcher(ctx context.Context) int {
 		},
 	)...)
 
-	// Verify owns the handles it opens: it proves both volumes openable, reads
-	// /output's reach and probes it for write access through the handle it just
-	// proved, and releases both before returning. It returns its refusals unlogged,
-	// so a stop that landed during the check logs none of them.
-	outputReach, refusals := mounts.Verify(ctx, requiredVolumes)
+	// Verify owns the handles it opens: it proves both volumes openable, probes
+	// /output for write access through the handle it just proved and returns the
+	// probe file's reach, and releases both before returning. It returns its
+	// refusals unlogged, so a stop that landed during the check logs none of them.
+	probeReach, refusals := verifyVolumes(ctx, requiredVolumes)
 	if ctx.Err() != nil {
 		return shutDown(ctx)
 	}
@@ -405,14 +409,42 @@ func runWatcher(ctx context.Context) int {
 		return 1
 	}
 
+	// Built right after the volume check, so the warning it logs for the probe's
+	// reach follows the check's own stop decision.
+	scanner := process.New(&process.Options{
+		CertsRoot: requiredVolumes.Input,
+		OutRoot:   requiredVolumes.Output,
+		// A prediction for the files a scan writes, until a scan runs to the end.
+		ProbeReach: probeReach,
+		Password:   cfg.Password,
+		// The input-bundle decode password is its own channel: an operator's PFX
+		// sources need not share the password this app embeds in its outputs.
+		InputPassword:      cfg.InputPassword,
+		InputPasswordReady: cfg.InputPasswordReady,
+		Encoder:            cfg.EncoderName,
+		Lifecycle:          cfg.Lifecycle,
+		Formats:            cfg.Formats,
+		FormatsExplicit:    cfg.FormatsExplicit,
+		Layout:             cfg.Layout,
+		LayoutExplicit:     cfg.LayoutExplicit,
+		// Enumerated but never converted.
+		Exclude:     cfg.Exclude,
+		SecretFiles: secretFiles,
+		// internal/config owns MAX_SCAN_ENTRIES' name, default, ceiling and every
+		// diagnostic for a repaired value; internal/process takes the budget as
+		// injected state and deliberately does not import internal/config, so this
+		// composition root is the only place the two meet.
+		MaxScanEntries: cfg.MaxScanEntries,
+	})
+
 	opsCtx, stopOps, ready := newOpsScope(ctx)
 	drainOnShutdown(ctx, st)
 
 	// Bound before the first scan, so a typo stops the container at once instead
 	// of leaving it converting with no page.
 	reg, reporter := newMetrics(cfg.FallbackInterval)
-	// Before the listener serves, so the first scrape already reads /output's reach.
-	reporter.SeedOutputReach(outputReach)
+	// Before the listener serves, so the first scrape already reads the probe's reach.
+	reporter.SeedFileReach(scanner.FileReach())
 	waitOps, err := startOps(opsCtx, &cfg, reg, newHealthz(st, cfg.FallbackInterval), ready)
 	if err != nil {
 		stopOps()
@@ -430,33 +462,6 @@ func runWatcher(ctx context.Context) int {
 		stopOps()
 		waitOps()
 	}()
-
-	scanner := process.New(&process.Options{
-		CertsRoot: requiredVolumes.Input,
-		OutRoot:   requiredVolumes.Output,
-		// What a scan that cannot open /output reports until one does.
-		OutputReach: outputReach,
-		Password:    cfg.Password,
-		// The input-bundle decode password is its own channel: an operator's PFX
-		// sources need not share the password this app embeds in its outputs.
-		InputPassword:      cfg.InputPassword,
-		InputPasswordReady: cfg.InputPasswordReady,
-		Encoder:            cfg.EncoderName,
-		Lifecycle:          cfg.Lifecycle,
-		Formats:            cfg.Formats,
-		FormatsExplicit:    cfg.FormatsExplicit,
-		Layout:             cfg.Layout,
-		LayoutExplicit:     cfg.LayoutExplicit,
-		// Enumerated but never converted; their artifacts stay protected from the
-		// orphan reaper, so a mistyped exclusion cannot become a deletion.
-		Exclude:     cfg.Exclude,
-		SecretFiles: secretFiles,
-		// internal/config owns MAX_SCAN_ENTRIES' name, default, ceiling and every
-		// diagnostic for a repaired value; internal/process takes the budget as
-		// injected state and deliberately does not import internal/config, so this
-		// composition root is the only place the two meet.
-		MaxScanEntries: cfg.MaxScanEntries,
-	})
 
 	// No scan here: w.Run owns the first scan in both modes and checks ctx before
 	// it, so a stop it sees there ends as a shutdown with no first scan.

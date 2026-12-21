@@ -17,7 +17,6 @@ import (
 	"github.com/cplieger/cert-converter/internal/testcerts"
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/masked"
-	"github.com/cplieger/go/slogx/capture"
 )
 
 // newOutputStore opens dir as a confined output root and returns the store under test,
@@ -41,9 +40,7 @@ func newOutputStore(t *testing.T, dir string) *store {
 //
 // The content fact inspect resolves is asserted directly by the tests that own it
 // (TestStoreInspect_reports_content_it_could_not_verify and the write-routing tests),
-// and the mode it reports on the way past by
-// TestStoreInspect_warns_naming_the_mode_found_and_the_mode_it_will_install, which is
-// why this helper is allowed to collapse the state to one bool.
+// which is why this helper is allowed to collapse the state to one bool.
 func inspectCurrent(ctx context.Context, s *store, rel string, want convert.Analysis,
 	enc convert.EncoderType, password string,
 ) (bool, error) {
@@ -348,142 +345,6 @@ func TestStoreInspect_names_a_non_regular_prior_output(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestStoreInspect_reports_a_lax_output_directory pins the /output DIRECTORY
-// permission record — and that it is REPORT-ONLY, which is the whole contract after
-// the 2026-07 user decision ("if it can write to output but not chmod that is fine.
-// that is a user choice. you can throw a warning but dont make the container
-// unhealthy").
-//
-// The app creates the directory at outputDirMode once, through store.write's own confined
-// MkdirAll, which is a no-op on a directory that already
-// exists — so a directory an operator (or the README's own `mkdir -p`, which yields
-// 0755 under the default umask and 0775 under a umask of 0002) left group- or
-// world-accessible is named nowhere else, while this app polices the private-key
-// bundle's own mode to 0600 on every scan.
-//
-// What "report-only" has to mean, and what a re-introduced enforcement rule would
-// break here: ANY bit beyond outputDirMode is warned about once (the write bits included,
-// since they are the most consequential), the mode on disk is left exactly as found,
-// the currency verdict carries no error, and TestStoreWrite_publishes_into_a_lax_
-// directory below pins that the bundle is still published and the reap is not vetoed.
-// A previous cycle chmod-ed the ancestors and refused to publish when it could not;
-// on CIFS/NFS/vfat (the Synology shares this app serves) the chmod can never succeed,
-// so the container published nothing and restart-looped. A mode at or stricter than
-// policy (a deliberately tighter 0700) is neither touched nor nagged about, and every
-// record is emitted ONCE per directory per scan — inspect runs for every .crt, so a
-// flat /output holding twenty bundles must not produce twenty identical records on
-// every tick.
-// Runs serially: it swaps slog.Default().
-func TestStoreInspect_reports_a_lax_output_directory(t *testing.T) {
-	// Spelled out rather than imported from the production const: an operator's log
-	// query keys on these words, so a silent rewording must fail here.
-	const wantMsg = "the /output directory holding generated artifacts is more permissive than policy"
-
-	for _, tc := range []struct {
-		name     string
-		mode     os.FileMode
-		wantWarn bool
-	}{
-		{name: "the policy mode is not reported", mode: outputDirMode},
-		{name: "an owner-only directory is not reported", mode: 0o700},
-		{name: "a world-traversable directory is reported and left alone", mode: 0o755, wantWarn: true},
-		{name: "a group-writable directory is reported and left alone", mode: 0o770, wantWarn: true},
-		{name: "a group-writable world-traversable directory is reported and left alone", mode: 0o775, wantWarn: true},
-		{name: "a world-writable directory is reported and left alone", mode: 0o777, wantWarn: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// A folder below the /output root: the root itself is judged by its reach
-			// (readOutputReach), not by its mode.
-			root := t.TempDir()
-			dir := filepath.Join(root, "site")
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				t.Fatalf("setup: Mkdir: %v", err)
-			}
-			// Chmod explicitly: what Mkdir creates depends on the host (an inherited
-			// ACL widens it), so the fixture cannot inherit tc.mode.
-			if err := os.Chmod(dir, tc.mode); err != nil {
-				t.Fatalf("setup: Chmod(dir): %v", err)
-			}
-			s := newOutputStore(t, root)
-			logs := captureLogs(t)
-
-			// No bundle is planted: the check is asked before the bundle's own lstat, so
-			// the absent-bundle arm must carry it too — a lax directory is lax whether or
-			// not a prior bundle sits in it. want is never dereferenced on that arm.
-			current, err := inspectCurrent(t.Context(), s, "site/out.pfx", convert.Analysis{}, convert.EncNameModern2023, "pw")
-			if err != nil || current {
-				t.Fatalf("inspect(no prior bundle) = %v, %v, want false, nil: a directory mode may never"+
-					" fail the pair, whatever its permissions", current, err)
-			}
-
-			want := 0
-			if tc.wantWarn {
-				want = 1
-			}
-			if got := logs.CountLevel(slog.LevelWarn, wantMsg); got != want {
-				t.Errorf("inspect(directory mode %o) logged %q at WARN %d times, want %d: %q",
-					tc.mode, wantMsg, got, want, logs.Messages())
-			}
-			if fi, statErr := os.Stat(dir); statErr != nil {
-				t.Fatalf("Stat(dir): %v", statErr)
-			} else if got := fi.Mode().Perm(); got != tc.mode {
-				t.Errorf("inspect(directory mode %o) left the directory at %o, want it untouched: the mode of"+
-					" the operator's own directory is theirs to choose, and repairing it breaks every mount"+
-					" that forces directory modes", tc.mode, got)
-			}
-			if !tc.wantWarn {
-				return
-			}
-			for _, key := range []string{"path", "mode", "want", "remediation"} {
-				if _, ok := logs.AttrValue(wantMsg, capture.AttrName(key)); !ok {
-					t.Errorf("inspect(directory mode %o) logged %q without a %s attribute, want the"+
-						" directory, the mode found, the mode wanted and what to do: %q",
-						tc.mode, wantMsg, key, logs.Messages())
-				}
-			}
-			if !logs.HasAttr(wantMsg, "mode", tc.mode.String()) {
-				t.Errorf("inspect(directory mode %o) logged %q without the mode it found, want %s: %q",
-					tc.mode, wantMsg, tc.mode.String(), logs.Messages())
-			}
-		})
-	}
-
-	t.Run("one record per directory per scan, not one per bundle", func(t *testing.T) {
-		dir := t.TempDir()
-		// Both directories are chmod-ed explicitly: what the host creates depends on it
-		// (an inherited default ACL widens a fresh directory).
-		for _, sub := range []string{"site", "nested"} {
-			if err := os.Mkdir(filepath.Join(dir, sub), 0o755); err != nil {
-				t.Fatalf("setup: Mkdir: %v", err)
-			}
-			if err := os.Chmod(filepath.Join(dir, sub), 0o755); err != nil {
-				t.Fatalf("setup: Chmod(%s): %v", sub, err)
-			}
-		}
-		s := newOutputStore(t, dir)
-		logs := captureLogs(t)
-
-		// Three bundles in one folder plus one in another: the first three share a
-		// directory and must report once between them, while the other is a different
-		// directory and reports on its own.
-		for _, rel := range []string{"site/a.pfx", "site/b.pfx", "site/c.pfx", "nested/d.pfx"} {
-			if _, err := inspectCurrent(t.Context(), s, rel, convert.Analysis{}, convert.EncNameModern2023, "pw"); err != nil {
-				t.Fatalf("inspect(%s) = error %v, want nil", rel, err)
-			}
-		}
-
-		if got := logs.CountLevel(slog.LevelWarn, wantMsg); got != 2 {
-			t.Errorf("inspect over three bundles in one lax directory plus one in a second logged %q %d"+
-				" times, want exactly 2: the fact is a property of the DIRECTORY, and a per-bundle record"+
-				" would repeat on every scan for as long as the mode stands: %q", wantMsg, got, logs.Messages())
-		}
-		if !logs.HasAttr(wantMsg, "path", "nested") {
-			t.Errorf("inspect(nested/d.pfx) logged %q without path=nested, want each directory named"+
-				" separately: %q", wantMsg, logs.Messages())
-		}
-	})
 }
 
 // TestStoreWrite_publishes_into_a_lax_directory_and_still_reaps pins the OTHER half of
@@ -799,8 +660,8 @@ func TestStoreWrite_refuses_a_bundle_whose_parent_is_an_in_root_symlink(t *testi
 // untouched.
 //
 // Currency is a question about content alone, so a permission bit contributes nothing to
-// it. The WARN is the whole of what a lax mode earns (laxArtifactMsg, asserted here as the
-// record that must still fire), which is the ecosystem consensus: OpenSSH refuses an
+// it. The reach WARN is the whole of what a lax mode earns (fileReachMsg, asserted here as
+// the record that must still fire), which is the ecosystem consensus: OpenSSH refuses an
 // over-permissive private key without chmodding it, certbot warns about an over-permissive
 // credentials file and makes the operator act, certbot's own key renewal applies its
 // restrictive mode to the NEW file it was writing anyway, and lego sets no modes at all.
@@ -824,8 +685,6 @@ func TestScannerRun_reports_but_does_not_rewrite_a_content_current_bundle_whose_
 	for _, lax := range []os.FileMode{
 		// Group- and world-readable: the realistic shapes, a private key others can read.
 		0o640, 0o644, 0o664,
-		// Owner-only but still laxer than policy: an extra bit is an extra bit.
-		0o700,
 	} {
 		t.Run(lax.String(), func(t *testing.T) {
 			certsRoot := t.TempDir()
@@ -854,7 +713,7 @@ func TestScannerRun_reports_but_does_not_rewrite_a_content_current_bundle_whose_
 				t.Fatalf("setup: Chmod(%v) changed the bundle's bytes, want only the mode touched", lax)
 			}
 			found := storedPerm(t, pfxPath)
-			if !laxerThan(found, outputFileMode) {
+			if found&0o077 == 0 {
 				t.Skipf("this filesystem stored %v for a chmod to %v, so there is no lax mode to report",
 					found, lax)
 			}
@@ -871,9 +730,9 @@ func TestScannerRun_reports_but_does_not_rewrite_a_content_current_bundle_whose_
 			}
 			// Reported all the same: the operator is told, because nothing this app does will
 			// clear the condition.
-			if got := logs.CountLevel(slog.LevelWarn, laxArtifactMsg); got != 1 {
+			if got := logs.CountLevel(slog.LevelWarn, fileReachMsg); got != 1 {
 				t.Errorf("Run(content-current, lax mode) logged %q at WARN %d times, want exactly 1: %q",
-					laxArtifactMsg, got, logs.Messages())
+					fileReachMsg, got, logs.Messages())
 			}
 			after, afterInfo := readBundle(t, pfxPath)
 			if !bytes.Equal(after, before) {
@@ -905,9 +764,9 @@ func TestScannerRun_reports_but_does_not_rewrite_a_content_current_bundle_whose_
 				t.Errorf("Run(third scan) = %+v, want Unchanged 1 Converted 0: the second scan must reach"+
 					" the same verdict as the first", res)
 			}
-			if got := logs.CountLevel(slog.LevelWarn, laxArtifactMsg); got != 1 {
+			if got := logs.CountLevel(slog.LevelWarn, fileReachMsg); got != 1 {
 				t.Errorf("two scans logged %q at WARN %d times, want 1: a standing condition is logged"+
-					" when it appears: %q", laxArtifactMsg, got, logs.Messages())
+					" when it appears: %q", fileReachMsg, got, logs.Messages())
 			}
 			final, finalInfo := readBundle(t, pfxPath)
 			if !bytes.Equal(final, before) || !os.SameFile(beforeInfo, finalInfo) {
@@ -953,7 +812,7 @@ func TestScannerRun_a_write_for_its_own_reasons_installs_the_policy_mode(t *test
 		t.Fatalf("setup: Chmod: %v", err)
 	}
 	found := storedPerm(t, pfxPath)
-	if !laxerThan(found, outputFileMode) {
+	if found&0o077 == 0 {
 		t.Skipf("this filesystem stored %v for a chmod to 0644, so there is no lax mode to correct", found)
 	}
 
@@ -1000,11 +859,10 @@ func TestScannerRun_a_write_for_its_own_reasons_installs_the_policy_mode(t *test
 // as "a lax mode is never rewritten": that would be a real regression here, stranding the
 // operator with a bundle nothing can open and no write to replace it.
 //
-// The read is refused through the readBoundedInRoot seam rather than by chmodding the
+// The read is refused through the readBoundedFile seam rather than by chmodding the
 // fixture, because the suite runs as uid 0 in some containers and root ignores permission
 // bits: a chmodded fixture would be readable there, resolve to contentVerifiedCurrent, and
-// silently assert the opposite of the case. The mode is still asserted as REPORTED, so the
-// detection half is exercised too.
+// silently assert the opposite of the case.
 // Serial: it swaps slog.Default() and the read seam.
 func TestStoreInspect_treats_a_bundle_it_cannot_read_as_unverified_content(t *testing.T) {
 	outRoot := t.TempDir()
@@ -1017,19 +875,11 @@ func TestStoreInspect_treats_a_bundle_it_cannot_read_as_unverified_content(t *te
 	if err := os.WriteFile(pfxPath, mustEncode(t, analysis), 0o600); err != nil {
 		t.Fatalf("setup: write bundle: %v", err)
 	}
-	// Laxer than policy AND unreadable by its owner: the two facts this case couples.
-	if err := os.Chmod(pfxPath, 0o044); err != nil {
-		t.Fatalf("setup: Chmod: %v", err)
-	}
-	found := storedPerm(t, pfxPath)
-	if !laxerThan(found, outputFileMode) {
-		t.Skipf("this filesystem stored %v for a chmod to 0044, so there is no lax mode to report", found)
-	}
-	prevRead := readBoundedInRoot
-	readBoundedInRoot = func(context.Context, *os.Root, string, int64) ([]byte, error) {
+	prevRead := readBoundedFile
+	readBoundedFile = func(context.Context, *os.File, int64) ([]byte, error) {
 		return nil, &fs.PathError{Op: "openat", Path: "chain.pfx", Err: fs.ErrPermission}
 	}
-	t.Cleanup(func() { readBoundedInRoot = prevRead })
+	t.Cleanup(func() { readBoundedFile = prevRead })
 
 	out := newOutputStore(t, outRoot)
 
@@ -1047,16 +897,9 @@ func TestStoreInspect_treats_a_bundle_it_cannot_read_as_unverified_content(t *te
 		t.Error("inspect(unreadable bundle).upToDate() = true, want false: a bundle this app cannot read is" +
 			" one it cannot prove current, so it is rewritten through the CONTENT path")
 	}
-	if got := logs.CountLevel(slog.LevelWarn, laxArtifactMsg); got != 1 {
-		t.Errorf("inspect(unreadable bundle) logged %q at WARN %d times, want exactly 1: %q",
-			laxArtifactMsg, got, logs.Messages())
-	}
 	if got := logs.CountLevel(slog.LevelWarn, "cannot read prior pfx; regenerating"); got != 1 {
 		t.Errorf("inspect(unreadable bundle) logged the read refusal %d times, want exactly 1: %q",
 			got, logs.Messages())
-	}
-	if got := storedPerm(t, pfxPath); got != found {
-		t.Errorf("inspect(unreadable bundle) changed the mode to %v, want %v untouched", got, found)
 	}
 }
 
@@ -1071,85 +914,6 @@ func storedPerm(t *testing.T, path string) os.FileMode {
 		t.Fatalf("stat %s: %v", path, err)
 	}
 	return fi.Mode().Perm()
-}
-
-// TestStoreInspect_warns_naming_the_mode_found_and_the_mode_it_will_install pins the
-// report half of the shape: the single WARN a lax prior bundle earns, and what it says.
-//
-// Three properties, each of which a reasonable-looking edit breaks. The message must be
-// the report-only one and NOT a claim that a repair happened -- the retired mechanism
-// logged "tightened the file mode of a prior pfx" at INFO, and on the 0o244 family it
-// logged that over a bundle it had just made unreadable, which is how a success record
-// came to mean the opposite of the truth. It must name BOTH modes, because "more
-// permissive than policy" alone tells an operator neither what is on their volume nor
-// what the app is about to do about it. And it must fire exactly once per bundle per
-// scan, since the fact is a property of one file and an operator reading a lax /output
-// must not get a line per retry behind it.
-//
-// Asserted through inspect rather than through Run so the WARN is attributed to the
-// detection itself, with no write in the picture.
-// Serial: it swaps slog.Default().
-func TestStoreInspect_warns_naming_the_mode_found_and_the_mode_it_will_install(t *testing.T) {
-	outRoot := t.TempDir()
-	_, keyPEM, _, chainPEM := testcerts.GenerateCertChain(t)
-	analysis, err := convert.Analyse(t.Context(), chainPEM, keyPEM)
-	if err != nil {
-		t.Fatalf("setup: Analyse: %v", err)
-	}
-	pfx, err := analysis.Encode(convert.EncNameModern2023, "pw")
-	if err != nil {
-		t.Fatalf("setup: Encode: %v", err)
-	}
-	pfxPath := filepath.Join(outRoot, "chain.pfx")
-	if err := os.WriteFile(pfxPath, pfx, 0o600); err != nil {
-		t.Fatalf("setup: write bundle: %v", err)
-	}
-	if err := os.Chmod(pfxPath, 0o644); err != nil {
-		t.Fatalf("setup: Chmod: %v", err)
-	}
-	found := storedPerm(t, pfxPath)
-	if !laxerThan(found, outputFileMode) {
-		t.Skipf("this filesystem stored %v for a chmod to 0644, so there is no lax mode to report", found)
-	}
-	s := newOutputStore(t, outRoot)
-
-	logs := captureLogs(t)
-	state, err := s.inspect(t.Context(), "chain.pfx", analysis, convert.EncNameModern2023, "pw")
-	if err != nil {
-		t.Fatalf("inspect(lax bundle) = error %v, want nil", err)
-	}
-	// The content fact the WARN accompanies. The mode is reported and routes nothing,
-	// which is why the currency answer below is unaffected by it.
-	if state != contentVerifiedCurrent {
-		t.Errorf("inspect(lax bundle) = %+v, want contentVerifiedCurrent", state)
-	}
-	if !state.upToDate() {
-		t.Error("inspect(lax bundle).upToDate() = false, want true: currency is a question about content" +
-			" alone, so a lax mode must not schedule a write")
-	}
-	if got := logs.CountLevel(slog.LevelWarn, laxArtifactMsg); got != 1 {
-		t.Errorf("inspect(lax bundle) logged %q at WARN %d times, want exactly 1: %q",
-			laxArtifactMsg, got, logs.Messages())
-	}
-	// Names the mode FOUND and the mode this app will INSTALL. Read from the filesystem
-	// rather than hardcoded, so a mount that stored something other than 0644 still
-	// asserts that the WARN reports what is really there.
-	for key, want := range map[string]string{
-		"path": "chain.pfx",
-		"mode": found.String(),
-		"want": outputFileMode.String(),
-	} {
-		if !logs.HasAttr(laxArtifactMsg, capture.AttrName(key), want) {
-			got, _ := logs.AttrValue(laxArtifactMsg, capture.AttrName(key))
-			t.Errorf("inspect(lax bundle) logged %s=%q, want %q", key, got, want)
-		}
-	}
-	// No repair is claimed, and none is attempted: the mode on disk is exactly as found
-	// after an inspection, because correcting it is the write path's job.
-	if got := storedPerm(t, pfxPath); got != found {
-		t.Errorf("inspect(lax bundle) changed the mode to %v, want %v untouched: inspection must never"+
-			" chmod the operator's file", got, found)
-	}
 }
 
 // TestStoreRemoveOrphan_reports_a_refused_unlink_and_keeps_the_candidate pins
@@ -1211,24 +975,17 @@ func TestStoreRemoveOrphan_reports_a_refused_unlink_and_keeps_the_candidate(t *t
 	}
 }
 
-// TestStoreInspect_classifies_a_read_that_found_nothing_as_verified_stale pins the
-// health-routing half of inspect's read-failure arm, which is the only arm whose
-// classification decides whether a REFUSED rewrite flips health.
-//
-// An ENOENT or a non-regular occupant seen by the READ is the same fact the lstat arms
-// above classify as contentVerifiedStale: the path holds no usable bundle, so failing to
-// write one is a conversion failure however the write failed (writeOutcome is the single
-// derivation site: it grants statusUnwritable solely via artifactNotProvenWrong, whose
-// allowlist is contentUnverified alone). Every OTHER read failure stays "cannot tell" and
-// keeps the health-neutral outcome — the third row is here so the first two cannot pass
-// merely because the arm returns stale for everything.
-//
-// The read seam is the only way in: the bundle has to vanish BETWEEN inspect's classifying
-// lstat and its read, which no temp directory the suite owns can stage. want is never
-// dereferenced; the verdict is reached before any bundle is decoded.
+// TestStoreInspect_treats_a_failed_read_of_an_open_prior_as_unverified pins the
+// health-routing half of inspect's read-failure arm, which decides whether a
+// REFUSED rewrite flips health. The prior is read through the descriptor its
+// no-follow open returned, so a failed read, whatever error it carries, shows
+// nothing about what the path holds: nothing was compared, so it is
+// contentUnverified and a refused rewrite keeps the health-neutral outcome. A
+// name gone or replaced before the open is the open's verdict, pinned by the
+// non-regular prior tests.
 //
 // Runs serially: it swaps slog.Default() and the read seam.
-func TestStoreInspect_classifies_a_read_that_found_nothing_as_verified_stale(t *testing.T) {
+func TestStoreInspect_treats_a_failed_read_of_an_open_prior_as_unverified(t *testing.T) {
 	// Spelled out rather than imported from the production call site: an operator's log
 	// query keys on these words, so a silent rewording must fail here.
 	const unreadableMsg = "cannot read prior pfx; regenerating"
@@ -1245,14 +1002,14 @@ func TestStoreInspect_classifies_a_read_that_found_nothing_as_verified_stale(t *
 		outcome conversionStatus
 	}{
 		{
-			"a bundle unlinked between the lstat and the read",
-			&fs.PathError{Op: "openat", Path: "out.pfx", Err: fs.ErrNotExist},
-			contentVerifiedStale, statusFailed,
+			"a read that reports the name gone",
+			&fs.PathError{Op: "read", Path: "out.pfx", Err: fs.ErrNotExist},
+			contentUnverified, statusUnwritable,
 		},
 		{
-			"a bundle that stopped being a regular file",
-			fmt.Errorf("open prior pfx: %w", filesafe.ErrNotRegular),
-			contentVerifiedStale, statusFailed,
+			"a read that reports another kind of file",
+			fmt.Errorf("read prior pfx: %w", filesafe.ErrNotRegular),
+			contentUnverified, statusUnwritable,
 		},
 		{
 			"a bundle the volume refuses to read",
@@ -1267,11 +1024,11 @@ func TestStoreInspect_classifies_a_read_that_found_nothing_as_verified_stale(t *
 				t.Fatalf("setup: write: %v", err)
 			}
 
-			prev := readBoundedInRoot
-			readBoundedInRoot = func(context.Context, *os.Root, string, int64) ([]byte, error) {
+			prev := readBoundedFile
+			readBoundedFile = func(context.Context, *os.File, int64) ([]byte, error) {
 				return nil, tc.readErr
 			}
-			t.Cleanup(func() { readBoundedInRoot = prev })
+			t.Cleanup(func() { readBoundedFile = prev })
 
 			logs := captureLogs(t)
 			state, err := s.inspect(t.Context(), "out.pfx", convert.Analysis{}, convert.EncNameModern2023, "pw")

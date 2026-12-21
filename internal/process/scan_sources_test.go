@@ -152,14 +152,14 @@ func TestScanSources_partial_publication_fails_the_source(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(outDir, "site.key"), prior, prior); err != nil {
 		t.Fatalf("setup: Chtimes: %v", err)
 	}
-	priorRead := readBoundedInRoot
-	readBoundedInRoot = func(ctx context.Context, root *os.Root, name string, maxBytes int64) ([]byte, error) {
-		if name == "site.key" {
+	priorRead := readBoundedFile
+	readBoundedFile = func(ctx context.Context, f *os.File, maxBytes int64) ([]byte, error) {
+		if name := filepath.Base(f.Name()); name == "site.key" {
 			return nil, &fs.PathError{Op: "read", Path: name, Err: syscall.EACCES}
 		}
-		return priorRead(ctx, root, name, maxBytes)
+		return priorRead(ctx, f, maxBytes)
 	}
-	t.Cleanup(func() { readBoundedInRoot = priorRead })
+	t.Cleanup(func() { readBoundedFile = priorRead })
 	priorWrite := writeFileInRoot
 	writeFileInRoot = func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 		if name == "site.key" {

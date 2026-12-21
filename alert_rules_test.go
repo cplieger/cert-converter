@@ -94,7 +94,7 @@ func TestLogQLRules(t *testing.T) {
 			"CertConverterNoCertificateSources":    "",
 			"CertConverterEverySourceExcluded":     "",
 			"CertConverterOutputCleanupDegraded":   "",
-			"CertConverterOutputReachWide":         "",
+			"CertConverterOutputReachWide":         "removed: the files' reach is a warning condition with no shipped alert; on SMB and NFS client mounts it reads unproven for good",
 			"CertConverterOrphanRemovalDisabled":   "",
 			"CertConverterPreviousLayoutRetained":  "",
 			"CertConverterScanStalled":             "",

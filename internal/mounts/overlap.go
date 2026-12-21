@@ -114,8 +114,8 @@ func resolvePhysicalPath(filename string, entries []mountEntry) (physicalPath, e
 }
 
 // pathCause is err without the path an *fs.PathError names: resolving a link can
-// fail on a path inside its target, which is no path the caller passed
-// (security.md). errors.Is still matches the cause.
+// fail on a path inside its target, which is no path the caller passed, and an
+// error renders no path but the caller's. errors.Is still matches the cause.
 func pathCause(err error) error {
 	if pe, ok := errors.AsType[*fs.PathError](err); ok {
 		return fmt.Errorf("%s: %w", pe.Op, pe.Err)

@@ -852,7 +852,7 @@ var outputsMatchSpec = map[string]outputsMatchReason{
 // the wrong way, shows another text or colour for it, or misses an outcome or
 // condition a shipped rule alerts on, except cleanup_degraded, whose leftover
 // temporary files leave every output matching its input, and data_reach_wide,
-// which says who can reach /output, not whether its files are current.
+// which says who can reach a file it wrote, not whether its files are current.
 func TestDashboardOutputsMatchNamesEveryReason(t *testing.T) {
 	d := loadDashboard(t)
 	p := panelTitled(t, &d, "Outputs match inputs")
