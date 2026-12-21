@@ -379,7 +379,7 @@ func TestScannerRun_a_stopped_claims_read_is_no_verdict(t *testing.T) {
 	t.Cleanup(func() { readBoundedFile = prev })
 	logs := captureLogs(t)
 	scanner := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutFlat})
-	requireStopped(t, logs)(scanner.Run(ctx))
+	requireStopped(t, logs, scanner)(scanner.Run(ctx))
 	if scanner.claimsLoaded {
 		t.Error("a stopped claims read marked the record loaded")
 	}
@@ -400,7 +400,8 @@ func TestScannerRun_a_write_that_fails_during_a_stop_is_a_shutdown(t *testing.T)
 	}
 	t.Cleanup(func() { writeFileInRoot = prev })
 	logs := captureLogs(t)
-	requireStopped(t, logs)(newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutMirror}).Run(ctx))
+	stopped := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutMirror})
+	requireStopped(t, logs, stopped)(stopped.Run(ctx))
 }
 
 // TestFileReaches_instance pins the instance over the readings: the widest grant
@@ -474,7 +475,8 @@ func TestReportDanglingLink_logs_no_target_outside_input(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	sw := &scanWalk{log: testLog,
+	sw := &scanWalk{
+		log:      testLog,
 		src:      &source{root: root},
 		standing: newStanding(),
 		facts:    map[string]entryFacts{"abs.crt": {linked: true}, "rel.crt": {linked: true}},
@@ -546,7 +548,8 @@ func TestScannerRun_a_refused_write_during_a_stop_is_no_standing_condition(t *te
 	}
 	t.Cleanup(func() { writeFileInRoot = prevWrite })
 	logs := captureLogs(t)
-	requireStopped(t, logs)(newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutMirror}).Run(ctx))
+	stopped := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutMirror})
+	requireStopped(t, logs, stopped)(stopped.Run(ctx))
 }
 
 // TestScannerRun_a_failed_record_write_during_a_stop_is_no_standing_condition pins
@@ -562,7 +565,8 @@ func TestScannerRun_a_failed_record_write_during_a_stop_is_no_standing_condition
 		return syscall.EIO
 	})
 	logs := captureLogs(t)
-	requireStopped(t, logs)(newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutFlat}).Run(ctx))
+	stopped := newVerdictScanner(in, out, Options{Layout: outputpolicy.LayoutFlat})
+	requireStopped(t, logs, stopped)(stopped.Run(ctx))
 	if *writes != 1 {
 		t.Fatalf("the record was written %d times, want 1", *writes)
 	}
@@ -623,5 +627,5 @@ func TestScannerRun_a_stop_during_the_reach_walk_is_a_shutdown(t *testing.T) {
 	}
 	t.Cleanup(func() { checkDataFile = prev })
 	logs := captureLogs(t)
-	requireStopped(t, logs)(scanner.Run(ctx))
+	requireStopped(t, logs, scanner)(scanner.Run(ctx))
 }

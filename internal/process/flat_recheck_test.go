@@ -100,7 +100,8 @@ func TestProcessFlatSources_cancelledBatchPropagatesCancellation(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	sw := &scanWalk{log: testLog,
+	sw := &scanWalk{
+		log:            testLog,
 		pendingSources: []string{"issuer-a/shared/site.pfx", "issuer-b/shared/site.pfx"},
 		results:        nil,
 	}

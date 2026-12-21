@@ -13,14 +13,14 @@ import (
 // record is detail, held while the detail stays under detailBudget bytes.
 type scanLog struct {
 	// next is the process handler at the scan's start.
-	next    slog.Handler
-	records []heldRecord
+	next slog.Handler
+	// log makes the scan's records and audit its audits.
+	log, audit *slog.Logger
+	records    []heldRecord
 	// detail is the estimated size of the detail records held, and dropped
 	// counts the detail records the budget turned away.
 	detail  int
 	dropped int
-	// log makes the scan's records and audit its audits.
-	log, audit *slog.Logger
 }
 
 // heldRecord is one record and the handler it goes to, which carries the
@@ -45,8 +45,11 @@ const (
 )
 
 // detailDroppedMsg is the summary of the detail records a scan's budget turned
-// away, logged before `scan complete`.
-const detailDroppedMsg = "scan.detail.dropped"
+// away, logged after the scan's other records and before `scan complete`.
+const detailDroppedMsg = "this scan logged more detail than one scan holds; the rest of its per-path records were dropped"
+
+// detailDroppedRemediation is the operator action for detailDroppedMsg.
+const detailDroppedRemediation = "the scan's counts, its standing conditions and its removals are all logged; to read every per-path record, set LOG_LEVEL=info if it is debug, or scan a smaller /input tree"
 
 func newScanLog(next slog.Handler) *scanLog {
 	l := &scanLog{next: next}
@@ -68,8 +71,9 @@ func (h *scanHandler) Enabled(ctx context.Context, level slog.Level) bool {
 	return h.next.Enabled(ctx, level)
 }
 
+//nolint:gocritic // slog.Handler takes the record by value.
 func (h *scanHandler) Handle(_ context.Context, r slog.Record) error {
-	h.held.hold(heldRecord{handler: h.next, record: r.Clone(), audit: h.audit})
+	h.held.hold(&heldRecord{handler: h.next, record: r.Clone(), audit: h.audit})
 	return nil
 }
 
@@ -81,7 +85,7 @@ func (h *scanHandler) WithGroup(name string) slog.Handler {
 	return &scanHandler{held: h.held, next: h.next.WithGroup(name), audit: h.audit}
 }
 
-func (l *scanLog) hold(rec heldRecord) {
+func (l *scanLog) hold(rec *heldRecord) {
 	if !rec.audit && !standingRecord(&rec.record) {
 		size := recordBytes(&rec.record)
 		if l.detail+size > detailBudget {
@@ -90,7 +94,7 @@ func (l *scanLog) hold(rec heldRecord) {
 		}
 		l.detail += size
 	}
-	l.records = append(l.records, rec)
+	l.records = append(l.records, *rec)
 }
 
 // standingRecord reports whether r reports a standing condition's onset, change
@@ -131,7 +135,8 @@ func (l *scanLog) publish() {
 		_ = records[i].handler.Handle(context.Background(), records[i].record)
 	}
 	if l.dropped > 0 {
-		slog.New(l.next).Warn(detailDroppedMsg, "dropped", l.dropped, "budget_bytes", detailBudget)
+		slog.New(l.next).Warn(detailDroppedMsg, "dropped", l.dropped, "budget_bytes", detailBudget,
+			"remediation", detailDroppedRemediation)
 	}
 }
 

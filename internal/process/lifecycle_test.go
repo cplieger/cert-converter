@@ -630,14 +630,12 @@ func TestReapConfirmed_reports_a_restored_pair_as_restored(t *testing.T) {
 	}
 }
 
-// TestStoreReconcile_propagates_a_shutdown_from_the_orphan_walk pins the one
-// reconcile outcome that must reach the caller as an ERROR rather than as "nothing to
-// reap": a cancellation that arrives after the input walk finished cleanly, which is
-// the case Run cannot notice for itself. Degrading it to (0, nil) would make Run log
-// "scan complete" at Info and leave the health marker set for a scan that stopped
-// partway through the output tree -- under OUTPUT_LIFECYCLE=sync, after deleting some
-// bundles and not others.
-func TestStoreReconcile_propagates_a_shutdown_from_the_orphan_walk(t *testing.T) {
+// TestStoreReconcile_a_stop_during_the_orphan_walk_deletes_nothing pins the work
+// half of a stop that arrives after the input walk finished cleanly: the orphan walk
+// ends, reaping is off for the scan and nothing is deleted. Whether the scan is
+// published is Run's one decision on ctx (TestScannerRun_publishes_nothing_of_a_scan_stopped_at_any_stage),
+// so reconcile's own answer carries no stop.
+func TestStoreReconcile_a_stop_during_the_orphan_walk_deletes_nothing(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	orphan := filepath.Join(dir, "orphan.pfx")
@@ -653,11 +651,11 @@ func TestStoreReconcile_propagates_a_shutdown_from_the_orphan_walk(t *testing.T)
 	deleted, err := newReaper(s, newInputSource(t, t.TempDir()), outputpolicy.LifecycleSync).
 		reconcile(ctx, map[string]struct{}{}, &reapContext{result: ScanResult{Total: 1}, walkCompleted: true})
 
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("reconcile(cancelled ctx) error = %v, want context.Canceled so Run does not report a complete scan", err)
+	if err != nil || deleted != 0 {
+		t.Errorf("reconcile(cancelled ctx) = (%d, %v), want (0, nil): a failed orphan walk turns reaping off", deleted, err)
 	}
-	if deleted != 0 {
-		t.Errorf("reconcile(cancelled ctx) deleted = %d, want 0", deleted)
+	if !s.reapDisabled {
+		t.Error("reconcile(cancelled ctx) left reaping on, want it off for the scan")
 	}
 	if _, statErr := os.Stat(orphan); statErr != nil {
 		t.Errorf("orphan.pfx was deleted during a cancelled scan: %v", statErr)
@@ -1582,7 +1580,7 @@ func TestScannerRun_reports_a_shutdown_that_arrives_during_reconciliation(t *tes
 	})
 
 	logs := captureLogs(t)
-	requireStopped(t, logs)(scanner.Run(ctx))
+	requireStopped(t, logs, scanner)(scanner.Run(ctx))
 	if _, statErr := os.Stat(orphan); statErr != nil {
 		t.Errorf("os.Stat(%q) = %v, want the orphan left in place: nothing may be deleted once the process is stopping", orphan, statErr)
 	}
@@ -2736,7 +2734,7 @@ func TestScannerRun_stays_quiet_when_the_shutdown_arrives_during_the_input_walk(
 	cancel()
 	logs := captureLogs(t)
 
-	requireStopped(t, logs)(scanner.Run(ctx))
+	requireStopped(t, logs, scanner)(scanner.Run(ctx))
 }
 
 // TestStoreInspect_reads_a_prior_at_the_readable_bound pins the accepting side of the

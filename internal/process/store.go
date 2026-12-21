@@ -36,6 +36,9 @@ const outputPermRemediation = "check /output ownership and permissions for the U
 // store owns every touch of the output tree.
 type store struct {
 	root *os.Root
+	// log holds this scan's records and audit the audits of the removals it
+	// completes, until Run decides (scanLog).
+	log, audit *slog.Logger
 	// reach is the reach reading of every file this app wrote or found in /output,
 	// carried across scans.
 	reach *fileReaches
@@ -59,9 +62,6 @@ type store struct {
 	// formats produce are enumerated as orphan candidates, so a format switched
 	// off leaves its old artifacts untouched.
 	formats outputpolicy.Formats
-	// log holds this scan's records and audit the audits of the removals it
-	// completes, until Run decides (scanLog).
-	log, audit *slog.Logger
 }
 
 // writeFileInRoot is store.write's confined atomic write, indirected through a

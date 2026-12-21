@@ -3,7 +3,6 @@ package process
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -316,11 +315,10 @@ func TestWriteRefusalCause_states_both_facts_for_every_declared_cause(t *testing
 	}
 }
 
-// TestStoreWrite_a_refusal_stays_unwrappable_so_a_cancelled_write_reads_as_shutdown pins
-// the one contract the refusal's classification must not cost: errors.Is still walks
-// THROUGH it. failEntry's shutdown split is errors.Is(err, context.Canceled); a wrapper
-// that drops Unwrap makes a write interrupted by SIGTERM log "conversion failed" at ERROR
-// on every normal container stop.
+// TestStoreWrite_a_cancellation_shaped_refusal_under_a_live_scan_keeps_the_loud_class
+// pins that a write's error is never read as a stop: a refusal wrapping
+// context.Canceled under a live scan is a transient write failure. Only Run's one
+// decision on the scan's context makes a scan a stop.
 //
 // Runs serially: it swaps the write seam.
 func TestStoreWrite_a_cancellation_shaped_refusal_under_a_live_scan_keeps_the_loud_class(t *testing.T) {
@@ -894,7 +892,7 @@ func TestScannerRun_inspect_cancelled_by_shutdown_is_reported_quietly(t *testing
 		Encoder:   convert.EncNameModern2023,
 	})
 	logs := captureLogs(t)
-	requireStopped(t, logs)(scanner.Run(ctx))
+	requireStopped(t, logs, scanner)(scanner.Run(ctx))
 	if got, _ := readBundle(t, pfxPath); !bytes.Equal(got, prior) {
 		t.Errorf("Run(cancelled during inspect) left %d bytes at the output path, want the %d it found: a"+
 			" shutdown is neither current nor stale, so nothing may be rewritten on the way out", len(got), len(prior))
