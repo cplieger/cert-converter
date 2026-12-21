@@ -31,10 +31,11 @@ import (
 // whose /input walk did not finish also reports the other per-path counts and
 // the reap and layout flags at least as the previous scan did.
 type ScanResult struct {
-	// OutputReach is who besides its owner can reach the /output folder, as
-	// mounts.FolderReach read it on this scan's own handle: nil when only its
-	// owner can. A scan that could not open /output carries the last reading.
-	OutputReach *filesafe.Reach
+	// FileReach is the data_reach_wide instance after this scan: nil while no file
+	// this app wrote or found in /output reads wider than owner-only. A file the
+	// scan did not reach keeps its last reading, and until a scan runs to the end
+	// the start probe's prediction stands in for the files.
+	FileReach *FileReach
 	// Sources is every source the scanner knows after this scan, sorted by Path,
 	// each with the outcome of the latest scan that reached it; the slice is not
 	// written after Run returns.
@@ -194,9 +195,9 @@ const scanBudgetMsg = scanbudget.InputTreeTooLarge + "; stopping this scan witho
 // chooses once at startup: confined roots, input and output passwords, output
 // formats and layout, and the PKCS#12 encoder profile.
 type Options struct {
-	// OutputReach is /output's reach as the start check read it (mounts.Verify):
-	// what a scan that cannot open /output reports until one does.
-	OutputReach *filesafe.Reach
+	// ProbeReach is the start probe's reach (mounts.Verify): a prediction for a
+	// file written at the /output root, held until a scan runs to the end.
+	ProbeReach *filesafe.Reach
 	// SecretFiles are the password files under /input, which no walk reads or
 	// names.
 	SecretFiles   layout.SecretFiles
@@ -239,9 +240,9 @@ type Scanner struct {
 	lastSweep    time.Time
 	observations *observationLog
 	standing     *standing
-	// outputReach is /output's latest reach reading: the start check's until a
-	// scan opens /output (readOutputReach).
-	outputReach *filesafe.Reach
+	// fileReach is the reach reading of every file this app wrote or found in
+	// /output, with the start probe's prediction until a scan runs to the end.
+	fileReach *fileReaches
 	// claims is the flat ownership record: every flat output stem's claimants as
 	// the last scan that ran the claim ledger left them (claimLedger), and its
 	// owner. claimsPersisted is its last stored encoding.
@@ -282,23 +283,23 @@ func New(opts *Options) *Scanner {
 		standing:     newStanding(),
 		claims:       make(map[string]stemClaim),
 		sources:      make(map[string]sourceFact),
-		outputReach:  normalized.OutputReach,
+		fileReach:    &fileReaches{probe: normalized.ProbeReach},
 	}
-	// The start check's reading is logged now, so its warning does not wait for a
-	// first scan that may be long or never open /output.
-	s.reportOutputReach(context.Background())
+	// The start probe's prediction is logged now, so its warning does not wait for
+	// a first scan that may be long or never open /output.
+	s.reportFileReach(false)
 	return s
 }
 
-// openScanRoots opens both roots, /output first so its reach is read whenever
-// /output opens, whatever /input's state.
-func (s *Scanner) openScanRoots(ctx context.Context) (input, output *os.Root, err error) {
+// openScanRoots opens both roots, /output as the start check does
+// (mounts.OpenOutput), so a link put at /output after the start redirects no
+// scan.
+func (s *Scanner) openScanRoots() (input, output *os.Root, err error) {
 	inputPath, outputPath := s.opts.CertsRoot, s.opts.OutRoot
-	output, err = os.OpenRoot(outputPath)
+	output, err = mounts.OpenOutput(outputPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open output root %q: %w", outputPath, err)
 	}
-	s.readOutputReach(ctx, output)
 	input, err = os.OpenRoot(inputPath)
 	if err != nil {
 		_ = output.Close()
@@ -323,10 +324,10 @@ func (s *Scanner) openScanRoots(ctx context.Context) (input, output *os.Root, er
 // error.
 func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 	s.standing.beginScan()
-	inHandle, outHandle, err := s.openScanRoots(ctx)
+	inHandle, outHandle, err := s.openScanRoots()
 	if err != nil {
 		result := ScanResult{
-			Outcome: OutcomeAborted, CleanupDegraded: s.cleanupDegraded, Sources: s.sourceStates(), OutputReach: s.outputReach,
+			Outcome: OutcomeAborted, CleanupDegraded: s.cleanupDegraded, Sources: s.sourceStates(), FileReach: s.fileReach.instance(),
 		}
 		result.carryUnproven(&s.lastReported, false)
 		s.lastReported = result
@@ -339,7 +340,7 @@ func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 	if s.opts.FormatsExplicit {
 		cleanupFormats = outputpolicy.Formats{PFX: true, PEM: true}
 	}
-	out := &store{root: outHandle, standing: s.standing, maxEntries: s.opts.MaxScanEntries, formats: cleanupFormats}
+	out := &store{root: outHandle, standing: s.standing, reach: s.fileReach, maxEntries: s.opts.MaxScanEntries, formats: cleanupFormats}
 	if now := sweepClock(); s.lastSweep.IsZero() || now.Sub(s.lastSweep) >= staleTempAge {
 		// A temp is only a candidate once it is staleTempAge old, so sweeping more
 		// often than that re-walks the whole output tree to find nothing new.
@@ -457,7 +458,6 @@ func (s *Scanner) reportVerdict(result *ScanResult, out *store, sw *scanWalk, wa
 	result.PreviousLayoutRetained = out.otherLayoutKept
 	result.UnmatchedOutputs = out.unmatched
 	result.CleanupDegraded = s.cleanupDegraded
-	result.OutputReach = s.outputReach
 	enumerated := walkErr == nil
 	wholeTree := sw.readWholeTree(result, walkErr)
 	if wholeTree {
@@ -472,6 +472,10 @@ func (s *Scanner) reportVerdict(result *ScanResult, out *store, sw *scanWalk, wa
 		result.carryUnproven(&s.lastReported, enumerated)
 	}
 	s.lastReported = *result
+	if wholeTree {
+		out.forgetUnmanaged(sw.expected)
+	}
+	result.FileReach = s.reportFileReach(walkErr == nil)
 	if walkErr != nil {
 		return
 	}
@@ -486,9 +490,6 @@ func (s *Scanner) reportVerdict(result *ScanResult, out *store, sw *scanWalk, wa
 	s.standing.clearUnseen(condUnwritable, false, func(subject string, sources []string) bool {
 		return wholeTree || sw.reach.output(subject) || sw.gone(sources)
 	})
-	if wholeTree {
-		out.clearUnmanaged(sw.expected)
-	}
 }
 
 // outcomeOf classifies the error a scan ended with.
@@ -722,7 +723,9 @@ func (sw *scanWalk) reportDanglingLink(rel string) {
 		return
 	}
 	level, attrs := sw.standing.reportPath(condDanglingSource, rel)
-	if target, err := sw.src.root.Readlink(rel); err == nil {
+	// The link is read again here, so a link replaced since the walk judged it can
+	// name an absolute path: only a target inside /input is logged.
+	if target, err := sw.src.root.Readlink(rel); err == nil && pathinside.IsLocalName(target) {
 		attrs = append(attrs, "target", logtext.Path(target))
 	}
 	slog.Log(context.Background(), level, danglingSourceMsg,

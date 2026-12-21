@@ -1,0 +1,195 @@
+package process
+
+import (
+	"context"
+	"log/slog"
+	"maps"
+	"slices"
+
+	"github.com/cplieger/cert-converter/internal/logtext"
+	"github.com/cplieger/go/filesafe"
+)
+
+// FileReach is the data_reach_wide instance over the files cert-converter writes
+// in /output at a mode of its own choosing: who besides their owner can reach
+// them, as the widest current reading.
+type FileReach struct {
+	// Grant is health's grant fact for Reach (grantOf).
+	Grant string
+	// First is the file Reach was read on, relative to /output: the first in path
+	// order among the widest readings, or "" for the start probe's prediction.
+	First string
+	// Reach is that file's reading.
+	Reach filesafe.Reach
+	// Files is how many files read wider than owner-only; 0 for the start probe's
+	// prediction.
+	Files int
+}
+
+// fileReachMsg is the one standing record of the data_reach_wide instance.
+const fileReachMsg = "a file cert-converter wrote in /output is not shown owner-only"
+
+// fileReachRemediation is the operator action for fileReachMsg.
+const fileReachRemediation = "remove the access-list entry that widens files there; on a share that does not " +
+	"enforce file modes (SMB, an NFS client mount) the reach stays unproven, which is expected there"
+
+// The instance's id and path kind, as the condition family serves them.
+const (
+	FileReachID   = "output:data"
+	FileReachKind = "data"
+)
+
+// fileReaches is the reach reading of each file cert-converter wrote or found
+// in /output, by path relative to /output, for the files that read wider than
+// owner-only: a write replaces a file's reading, a file found again replaces
+// it, and a file gone drops it. A file the scan did not reach keeps its last
+// reading.
+type fileReaches struct {
+	// probe is the start probe's prediction for a file written at the /output
+	// root, held until a scan runs to the end and its readings replace it.
+	probe *filesafe.Reach
+	files map[string]filesafe.Reach
+}
+
+// set records rel's reading: nil, owner-only, drops it. A nil fileReaches
+// records nothing.
+func (r *fileReaches) set(rel string, reach *filesafe.Reach) {
+	if r == nil {
+		return
+	}
+	if reach == nil {
+		delete(r.files, rel)
+		return
+	}
+	if r.files == nil {
+		r.files = make(map[string]filesafe.Reach)
+	}
+	r.files[rel] = *reach
+	slog.Debug(fileReachMsg, "path", logtext.Path(rel), "grant", grantOf(reach), "reach", reach.String())
+}
+
+// drop forgets rel's reading: no file of cert-converter's is at rel any more.
+func (r *fileReaches) drop(rel string) {
+	if r != nil {
+		delete(r.files, rel)
+	}
+}
+
+// keepOnly forgets every reading whose path keep refuses.
+func (r *fileReaches) keepOnly(keep func(rel string) bool) {
+	if r == nil {
+		return
+	}
+	maps.DeleteFunc(r.files, func(rel string, _ filesafe.Reach) bool { return !keep(rel) })
+}
+
+// instance is the data_reach_wide instance the readings hold: the widest file
+// reading, the start probe's prediction while no scan has run to the end and no
+// file reads wider, or nil when neither shows anything beyond the owner.
+func (r *fileReaches) instance() *FileReach {
+	if len(r.files) == 0 {
+		if r.probe == nil {
+			return nil
+		}
+		return &FileReach{Grant: grantOf(r.probe), Reach: *r.probe}
+	}
+	var widest *FileReach
+	for _, rel := range slices.Sorted(maps.Keys(r.files)) {
+		reach := r.files[rel]
+		grant := grantOf(&reach)
+		if widest == nil || grantRank(grant) > grantRank(widest.Grant) {
+			widest = &FileReach{Grant: grant, First: rel, Reach: reach}
+		}
+	}
+	widest.Files = len(r.files)
+	return widest
+}
+
+// reportFileReach reports the readings' instance as the standing data_reach_wide
+// condition and returns it: a WARN when it begins or its grant changes, DEBUG
+// while it holds, and the clear record once no reading is wider than owner-only.
+// A scan that ran to the end has replaced the start probe's prediction.
+func (s *Scanner) reportFileReach(complete bool) *FileReach {
+	if complete {
+		s.fileReach.probe = nil
+	}
+	key := standingKey{kind: condDataReachWide}
+	inst := s.fileReach.instance()
+	if inst == nil {
+		s.standing.clear(key)
+		return nil
+	}
+	level := slog.LevelDebug
+	if s.standing.reportState(key, 1, inst.Grant) {
+		level = slog.LevelWarn
+	}
+	attrs := []any{
+		attrCondition, condDataReachWide, "id", FileReachID, "path_kind", FileReachKind,
+		"grant", inst.Grant, "reach", inst.Reach.String(), "files", inst.Files,
+	}
+	if inst.First != "" {
+		attrs = append(attrs, "first", logtext.Path(inst.First))
+	}
+	slog.Log(context.Background(), level, fileReachMsg, append(attrs, "remediation", fileReachRemediation)...)
+	return inst
+}
+
+// FileReach is the instance the start probe's reading holds, for the condition
+// family to serve before the first scan. Call it before the first Run.
+func (s *Scanner) FileReach() *FileReach {
+	return s.fileReach.instance()
+}
+
+// The grant values of health's data_reach_wide code, in the order its
+// documentation (health/docs/conditions.md) gives.
+const (
+	grantGroup, grantOther                        = "group", "other"
+	grantACLUser, grantACLGroup, grantACLEveryone = "acl_user", "acl_group", "acl_everyone"
+	grantUnproven                                 = "unproven"
+)
+
+// grantOf is data_reach_wide's grant fact for reach: the widest grant beyond the
+// owner, group or other by mode bits and acl_user, acl_group or acl_everyone by
+// access-control entry, and unproven when filesafe could not show the reach or
+// reports classes no grant names. filesafe sets the mode-bit classes only where
+// it decoded no list, so classes of both kinds read unproven too. A nil reach,
+// which holds no condition, has "".
+func grantOf(reach *filesafe.Reach) string {
+	if reach == nil {
+		return ""
+	}
+	const (
+		mode = filesafe.PrincipalGroupBits | filesafe.PrincipalOtherBits
+		list = filesafe.PrincipalNamedUser | filesafe.PrincipalNamedGroup | filesafe.PrincipalOwningGroup | filesafe.PrincipalEveryone
+	)
+	p := reach.Principals
+	switch {
+	case reach.Kind == filesafe.ReachUnproven, p == 0, p&^(mode|list) != 0, p&mode != 0 && p&list != 0:
+		return grantUnproven
+	case p&filesafe.PrincipalOtherBits != 0:
+		return grantOther
+	case p&filesafe.PrincipalGroupBits != 0:
+		return grantGroup
+	case p&filesafe.PrincipalEveryone != 0:
+		return grantACLEveryone
+	case p&(filesafe.PrincipalNamedGroup|filesafe.PrincipalOwningGroup) != 0:
+		return grantACLGroup
+	}
+	return grantACLUser
+}
+
+// grantRank orders the grants by how many principals they admit: a named user,
+// then a group, then everyone, then a reach no reading could show.
+func grantRank(grant string) int {
+	switch grant {
+	case grantACLUser:
+		return 1
+	case grantGroup, grantACLGroup:
+		return 2
+	case grantOther, grantACLEveryone:
+		return 3
+	default:
+		// grantUnproven, the one grant left.
+		return 4
+	}
+}

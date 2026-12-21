@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/cplieger/cert-converter/internal/process"
-	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/measure/v3"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/slogx/capture"
@@ -56,8 +55,8 @@ func TestRecordCarriesEveryVerdictField(t *testing.T) {
 			v.SetBool(true)
 		case field.Type.Kind() == reflect.Int:
 			v.SetInt(7)
-		case field.Type == reflect.TypeFor[*filesafe.Reach]():
-			v.Set(reflect.ValueOf(&filesafe.Reach{Kind: filesafe.ReachUnproven}))
+		case field.Type == reflect.TypeFor[*process.FileReach]():
+			v.Set(reflect.ValueOf(&process.FileReach{Grant: "unproven"}))
 		default:
 			t.Errorf("ScanResult.%s has type %s, which this test cannot set", field.Name, field.Type)
 			continue
@@ -164,7 +163,7 @@ func TestReportSetsEverySeriesFromTheRecord(t *testing.T) {
 	for _, code := range codes.Names() {
 		id := ""
 		if code == codeDataReachWide {
-			id = outputReachID
+			id = process.FileReachID
 		}
 		want["cert_converter_condition{code="+code+"}{id="+id+"}"] = num(code)
 	}

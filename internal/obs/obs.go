@@ -77,9 +77,17 @@ var fields = []struct {
 	{name: codePreviousLayoutRetained, of: func(s *Scan) int { return flag(s.Result.PreviousLayoutRetained) }, series: seriesCondition},
 	{name: codeCleanupDegraded, of: func(s *Scan) int { return flag(s.Result.CleanupDegraded) }, series: seriesCondition},
 	{
-		name: codeDataReachWide, of: func(s *Scan) int { return flag(s.Result.OutputReach != nil) },
-		state: func(s *Scan) string { return grantOf(s.Result.OutputReach) }, series: seriesCondition,
+		name: codeDataReachWide, of: func(s *Scan) int { return flag(s.Result.FileReach != nil) },
+		state: func(s *Scan) string { return fileReachGrant(s.Result.FileReach) }, series: seriesCondition,
 	},
+}
+
+// fileReachGrant is the instance's grant fact, "" when it does not hold.
+func fileReachGrant(reach *process.FileReach) string {
+	if reach == nil {
+		return ""
+	}
+	return reach.Grant
 }
 
 func flag(b bool) int {

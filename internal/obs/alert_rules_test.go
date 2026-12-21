@@ -42,6 +42,9 @@ func TestPromQLRules(t *testing.T) {
 			return reporter.conditions(ctx)
 		},
 		Codes: codes,
+		NoRule: map[string]string{
+			codeDataReachWide: "a warning on the gauge only: no shipped alert, since SMB and NFS client mounts read unproven for good",
+		},
 		Released: map[string]string{
 			"CertConverterDown":                    "",
 			"CertConverterConversionFailed":        "",
@@ -54,7 +57,7 @@ func TestPromQLRules(t *testing.T) {
 			"CertConverterNoCertificateSources":    "",
 			"CertConverterEverySourceExcluded":     "",
 			"CertConverterOutputCleanupDegraded":   "",
-			"CertConverterOutputReachWide":         "",
+			"CertConverterOutputReachWide":         "removed: the files' reach is a warning condition with no shipped alert; on SMB and NFS client mounts it reads unproven for good",
 			"CertConverterOrphanRemovalDisabled":   "",
 			"CertConverterPreviousLayoutRetained":  "",
 			"CertConverterScanStalled":             "",

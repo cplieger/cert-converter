@@ -188,8 +188,6 @@ func TestScannerRun_pairs_an_unresolved_symlink_onset_with_its_clear(t *testing.
 
 const (
 	conversionFailedLine = "conversion failed"
-	permissiveDirLine    = "the /output directory holding generated artifacts is more permissive than policy"
-	permissiveFileLine   = "prior output is more permissive than policy; leaving its mode as found"
 )
 
 // writeBrokenPair writes a pair whose certificate does not parse, with body as the
@@ -308,8 +306,8 @@ func countClears(logs *capture.Recorder, kind string) int {
 
 // TestScannerRun_keeps_per_path_conditions_through_a_hidden_subtree pins the
 // incomplete scan that ends without an error: a subtree behind an unresolvable
-// symlink keeps its failure and its permissive artifact, and the scan that sees
-// it again clears only what is gone.
+// symlink keeps its failure and its wide file's reach reading, and the scan that
+// sees it again clears only what is gone.
 // Serial: it swaps slog.Default().
 func TestScannerRun_keeps_per_path_conditions_through_a_hidden_subtree(t *testing.T) {
 	base := t.TempDir()
@@ -328,8 +326,8 @@ func TestScannerRun_keeps_per_path_conditions_through_a_hidden_subtree(t *testin
 	runScans(t, scanner, 1)
 	chmodOrSkip(t, filepath.Join(out, "site", "cert.pfx"), 0o640)
 	runScans(t, scanner, 1)
-	if !logs.HasAttr(permissiveFileLine, "path", "site/cert.pfx") || !logs.HasAttr(conversionFailedLine, "path", "site/broken.crt") {
-		t.Fatalf("setup: the failure and the permissive artifact were not both reported; log = %q", logs.Messages())
+	if !logs.HasAttr(fileReachMsg, "first", "site/cert.pfx") || !logs.HasAttr(conversionFailedLine, "path", "site/broken.crt") {
+		t.Fatalf("setup: the failure and the wide file were not both reported; log = %q", logs.Messages())
 	}
 
 	hidden := filepath.Join(outside, "site")
@@ -342,7 +340,7 @@ func TestScannerRun_keeps_per_path_conditions_through_a_hidden_subtree(t *testin
 	if res := runScans(t, scanner, 1); res.Unresolved != 1 {
 		t.Fatalf("setup: Unresolved = %d, want 1: the subtree must be hidden behind the link", res.Unresolved)
 	}
-	for _, kind := range []string{condConversionFailed, condPermissiveFile} {
+	for _, kind := range []string{condConversionFailed, condDataReachWide} {
 		if got := countClears(logs, kind); got != 0 {
 			t.Errorf("a scan that could not reach the subtree logged %d %s clears, want 0; log = %q", got, kind, logs.Messages())
 		}
@@ -361,11 +359,11 @@ func TestScannerRun_keeps_per_path_conditions_through_a_hidden_subtree(t *testin
 	if got := countClears(logs, condConversionFailed); got != 1 {
 		t.Errorf("the fixed source logged %d conversion_failed clears, want 1", got)
 	}
-	if got := countClears(logs, condPermissiveFile); got != 0 {
-		t.Errorf("the still-permissive artifact logged %d clears, want 0", got)
+	if got := countClears(logs, condDataReachWide); got != 0 {
+		t.Errorf("the still-wide file logged %d clears, want 0", got)
 	}
-	if got := logs.CountLevel(slog.LevelWarn, permissiveFileLine); got != 1 {
-		t.Errorf("the permissive artifact was reported %d times in total, want 1: it held throughout", got)
+	if got := logs.CountLevel(slog.LevelWarn, fileReachMsg); got != 1 {
+		t.Errorf("the wide file was reported %d times in total, want 1: it held throughout", got)
 	}
 }
 
@@ -518,8 +516,6 @@ func TestReportVerdict_clears_unreached_per_path_conditions_only_after_a_whole_t
 	held := []standingKey{
 		{kind: condConversionFailed, subject: "site/a.crt"},
 		{kind: condUnwritable, subject: "site/a.pfx"},
-		{kind: condPermissiveFile, subject: "site/b.pfx"},
-		{kind: condPermissiveDir, subject: "site"},
 	}
 	// Only the whole-tree walk listed the root and found no site in it.
 	for name, tc := range map[string]struct {
@@ -584,120 +580,5 @@ func chmodOrSkip(t *testing.T, path string, mode os.FileMode) {
 	}
 	if got := storedPerm(t, path); got != mode {
 		t.Skipf("this filesystem stored %v for a chmod to %v", got, mode)
-	}
-}
-
-// TestScannerRun_logs_a_standing_permissive_output_dir_when_it_changes pins the
-// directory WARN's lifecycle on a folder below the /output root: once when the
-// mode is found, again when the mode changes or the process restarts, and one
-// clear record when the mode is tightened.
-// Serial: it swaps slog.Default().
-func TestScannerRun_logs_a_standing_permissive_output_dir_when_it_changes(t *testing.T) {
-	in, out := t.TempDir(), t.TempDir()
-	site := filepath.Join(in, "site")
-	if err := os.Mkdir(site, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	writeSelfSignedPair(t, site, "cert")
-	logs := captureLogs(t)
-	scanner := newVerdictScanner(in, out, Options{})
-	runScans(t, scanner, 1)
-	outSite := filepath.Join(out, "site")
-	chmodOrSkip(t, outSite, 0o770)
-
-	runScans(t, scanner, 3)
-	if got := logs.CountLevel(slog.LevelWarn, permissiveDirLine); got != 1 {
-		t.Errorf("three scans over one permissive directory logged %d WARNs, want 1; log = %q", got, logs.Messages())
-	}
-	if !logs.HasAttr(permissiveDirLine, "condition", "permissive_output_dir") || !logs.HasAttr(permissiveDirLine, "path", "site") {
-		t.Errorf("the WARN does not carry condition=permissive_output_dir and path=site; log = %q", logs.Messages())
-	}
-
-	chmodOrSkip(t, outSite, 0o777)
-	runScans(t, scanner, 2)
-	if got := logs.CountLevel(slog.LevelWarn, permissiveDirLine); got != 2 {
-		t.Errorf("a mode change logged %d WARNs in total, want 2", got)
-	}
-	if !logs.HasAttr(permissiveDirLine, "mode", os.FileMode(0o777).String()) {
-		t.Errorf("no WARN carries the new mode; log = %q", logs.Messages())
-	}
-
-	restarted := newVerdictScanner(in, out, Options{})
-	runScans(t, restarted, 2)
-	if got := logs.CountLevel(slog.LevelWarn, permissiveDirLine); got != 3 {
-		t.Errorf("a restart over the same mode logged %d WARNs in total, want 3: the new process reports it once", got)
-	}
-
-	chmodOrSkip(t, outSite, 0o750)
-	runScans(t, restarted, 1)
-	if !logs.HasAttr(standingClearedMsg, "condition", "permissive_output_dir") || !logs.HasAttr(standingClearedMsg, "path", "site") {
-		t.Errorf("tightening the directory logged no clear record; log = %q", logs.Messages())
-	}
-	if got := logs.CountLevel(slog.LevelWarn, permissiveDirLine); got != 3 {
-		t.Errorf("the tightened directory was still reported: %d WARNs in total, want 3", got)
-	}
-}
-
-// TestScannerRun_clears_a_permissive_output_dir_that_holds_no_artifact pins the
-// other clear: a complete scan whose sources no longer place an artifact under
-// the directory stops reporting it, even with the directory left as it was.
-// Serial: it swaps slog.Default().
-func TestScannerRun_clears_a_permissive_output_dir_that_holds_no_artifact(t *testing.T) {
-	in, out := t.TempDir(), t.TempDir()
-	writeSelfSignedPair(t, in, "live")
-	site := filepath.Join(in, "site")
-	if err := os.Mkdir(site, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	writeSelfSignedPair(t, site, "cert")
-	logs := captureLogs(t)
-	scanner := newVerdictScanner(in, out, Options{})
-	runScans(t, scanner, 1)
-	chmodOrSkip(t, filepath.Join(out, "site"), 0o770)
-	runScans(t, scanner, 1)
-	if !logs.HasAttr(permissiveDirLine, "path", "site") {
-		t.Fatalf("setup: the permissive site directory was not reported; log = %q", logs.Messages())
-	}
-
-	if err := os.RemoveAll(site); err != nil {
-		t.Fatal(err)
-	}
-	runScans(t, scanner, 1)
-	if !logs.HasAttr(standingClearedMsg, "condition", "permissive_output_dir") || !logs.HasAttr(standingClearedMsg, "path", "site") {
-		t.Errorf("a directory no source writes to any more logged no clear record; log = %q", logs.Messages())
-	}
-}
-
-// TestScannerRun_logs_a_standing_permissive_output_file_when_it_changes pins the
-// same lifecycle on a prior artifact: once when found, again on a mode change,
-// and one clear record when the mode is tightened.
-// Serial: it swaps slog.Default().
-func TestScannerRun_logs_a_standing_permissive_output_file_when_it_changes(t *testing.T) {
-	in, out := t.TempDir(), t.TempDir()
-	writeSelfSignedPair(t, in, "live")
-	logs := captureLogs(t)
-	scanner := newVerdictScanner(in, out, Options{})
-	runScans(t, scanner, 1)
-	pfx := filepath.Join(out, "live.pfx")
-
-	chmodOrSkip(t, pfx, 0o640)
-	runScans(t, scanner, 3)
-	if got := logs.CountLevel(slog.LevelWarn, permissiveFileLine); got != 1 {
-		t.Errorf("three scans over one permissive file logged %d WARNs, want 1; log = %q", got, logs.Messages())
-	}
-	if !logs.HasAttr(permissiveFileLine, "condition", "permissive_output_file") || !logs.HasAttr(permissiveFileLine, "path", "live.pfx") {
-		t.Errorf("the WARN does not carry condition=permissive_output_file and path=live.pfx; log = %q", logs.Messages())
-	}
-
-	chmodOrSkip(t, pfx, 0o644)
-	runScans(t, scanner, 2)
-	if got := logs.CountLevel(slog.LevelWarn, permissiveFileLine); got != 2 {
-		t.Errorf("a mode change logged %d WARNs in total, want 2", got)
-	}
-
-	chmodOrSkip(t, pfx, 0o600)
-	runScans(t, scanner, 1)
-	if !logs.HasAttr(standingClearedMsg, "condition", "permissive_output_file") || !logs.HasAttr(standingClearedMsg, "path", "live.pfx") {
-		t.Errorf("tightening the file logged no clear record; log = %q", logs.Messages())
 	}
 }

@@ -263,9 +263,6 @@ func TestRun_serves_readyz_once_the_watcher_scanned(t *testing.T) {
 		return string(b)
 	}
 	out := t.TempDir()
-	if err := os.Chmod(out, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
 	cmd.Env = append(os.Environ(), readyzChildEnv+"=1",
 		"LOG_LEVEL=info", "METRICS_LISTEN_ADDR="+addr,
@@ -319,9 +316,9 @@ func TestRun_serves_readyz_once_the_watcher_scanned(t *testing.T) {
 	if got := readyz(); got != http.StatusServiceUnavailable {
 		t.Errorf("GET /readyz while the first scan of a real start is held = %d, want 503", got)
 	}
-	const reachSeries = `cert_converter_condition{code="data_reach_wide",id="data_dir:output"} 1` + "\n"
+	const reachSeries = `cert_converter_condition{code="data_reach_wide",id="output:data"} 1` + "\n"
 	if page := metricsPage(t, client, addr); !strings.Contains(page, reachSeries) {
-		t.Errorf("GET /metrics while the first scan is held lacks %q, the start check's reading of a 0755 /output:\n%s", reachSeries, page)
+		t.Errorf("GET /metrics while the first scan is held lacks %q, the start probe's reading of a group-readable file:\n%s", reachSeries, page)
 	}
 	if _, err := release.Write([]byte{1}); err != nil {
 		t.Fatal(err)
@@ -386,6 +383,7 @@ func runReadyzChild(t *testing.T) {
 	os.Args = []string{"cert-watcher", watchSubcommand}
 	requiredVolumes = mounts.Paths{Input: os.Getenv(readyzChildInput), Output: os.Getenv(readyzChildOutput)}
 	healthMarkerPath = os.Getenv(readyzChildMarker)
+	verifyVolumes = groupReadableProbe
 	watchCallback = func(s *process.Scanner, r *obs.Reporter, st *health.Status, ready *readiness) func(context.Context, bool) {
 		scan := scanCallback(s, r, st, ready)
 		var held sync.Once

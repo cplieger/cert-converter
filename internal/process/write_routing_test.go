@@ -17,7 +17,6 @@ import (
 	"github.com/cplieger/cert-converter/internal/outputpolicy"
 	"github.com/cplieger/cert-converter/internal/testcerts"
 	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/go/filesafe/filesafetest"
 	"github.com/cplieger/go/masked"
 	"github.com/cplieger/go/slogx/capture"
 )
@@ -207,17 +206,6 @@ func TestWriteRefusal_carries_a_classification_from_every_refusal_site(t *testin
 			},
 			want: refusalOwnership, wantClearable: false, wantRemediation: outputPermRemediation,
 		},
-		// A volume that widens the new file past outputFileMode is a standing condition
-		// of /output, so it must not take the clearable class a restart loop rides on.
-		"a mode the volume did not keep is its own unclearable refusal": {
-			stage: func(t *testing.T, _ string) string {
-				t.Helper()
-				stubWriteRefusal(t, filesafetest.WriteError(filesafe.PhaseTempCreate,
-					fmt.Errorf("%w: out.pfx asked -rw------- stored -rw-rw----", filesafe.ErrModeNotStored)))
-				return "out.pfx"
-			},
-			want: refusalModeNotStored, wantClearable: false, wantRemediation: outputModeRemediation,
-		},
 		// Site 3, one more time, for the class that keeps the LOUD outcome. It is here so the
 		// unclearable rows above cannot pass under a classifier that answers "unclearable"
 		// for everything.
@@ -291,12 +279,11 @@ func TestWriteRefusalCause_states_both_facts_for_every_declared_cause(t *testing
 		clearable   bool
 		remediation string
 	}{
-		0:                    {"writeRefusalCause(0)", false, outputPermRemediation},
-		refusalOwnership:     {"refusalOwnership", false, outputPermRemediation},
-		refusalOutputLayout:  {"refusalOutputLayout", false, outputPinRemediation},
-		refusalVolume:        {"refusalVolume", false, outputVolumeRemediation},
-		refusalModeNotStored: {"refusalModeNotStored", false, outputModeRemediation},
-		refusalTransient:     {"refusalTransient", true, outputTransientRemediation},
+		0:                   {"writeRefusalCause(0)", false, outputPermRemediation},
+		refusalOwnership:    {"refusalOwnership", false, outputPermRemediation},
+		refusalOutputLayout: {"refusalOutputLayout", false, outputPinRemediation},
+		refusalVolume:       {"refusalVolume", false, outputVolumeRemediation},
+		refusalTransient:    {"refusalTransient", true, outputTransientRemediation},
 	}
 	for c := range refusalCauseCount {
 		tc, ok := want[c]
@@ -901,12 +888,12 @@ func TestScannerRun_inspect_cancelled_by_shutdown_is_reported_quietly(t *testing
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	prevRead := readBoundedInRoot
-	readBoundedInRoot = func(rctx context.Context, _ *os.Root, _ string, _ int64) ([]byte, error) {
+	prevRead := readBoundedFile
+	readBoundedFile = func(rctx context.Context, _ *os.File, _ int64) ([]byte, error) {
 		cancel()
 		return nil, rctx.Err()
 	}
-	t.Cleanup(func() { readBoundedInRoot = prevRead })
+	t.Cleanup(func() { readBoundedFile = prevRead })
 
 	logs := captureLogs(t)
 	res, err := New(&Options{
@@ -949,14 +936,14 @@ func TestScannerRun_partialArtifactPublicationFailsTheSource(t *testing.T) {
 		t.Fatalf("setup: write prior key artifact: %v", err)
 	}
 
-	priorRead := readBoundedInRoot
-	readBoundedInRoot = func(ctx context.Context, root *os.Root, name string, max int64) ([]byte, error) {
-		if name == "site.key" {
+	priorRead := readBoundedFile
+	readBoundedFile = func(ctx context.Context, f *os.File, max int64) ([]byte, error) {
+		if name := filepath.Base(f.Name()); name == "site.key" {
 			return nil, &fs.PathError{Op: "read", Path: name, Err: syscall.EACCES}
 		}
-		return priorRead(ctx, root, name, max)
+		return priorRead(ctx, f, max)
 	}
-	t.Cleanup(func() { readBoundedInRoot = priorRead })
+	t.Cleanup(func() { readBoundedFile = priorRead })
 	priorWrite := writeFileInRoot
 	writeFileInRoot = func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 		if name == "site.key" {

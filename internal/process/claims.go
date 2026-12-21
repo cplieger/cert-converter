@@ -121,20 +121,27 @@ func cleanLocal(rel string) bool {
 	return pathinside.IsLocalName(rel) && pathinside.IsCanonical(rel)
 }
 
-// readClaims reads the stored record. found is false when there is none.
+// readClaims reads the stored record, opened without following a link, and
+// takes its reach as the record's reading (readReach). found is false when there
+// is none.
 func (s *store) readClaims(ctx context.Context, maxEntries int) (claims map[string]stemClaim, found bool, err error) {
-	fi, err := s.root.Lstat(claimsFile)
+	f, fi, err := filesafe.OpenRegularInRootNoFollow(s.root, claimsFile)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		s.artifactGone(claimsFile)
 		return nil, false, nil
+	case errors.Is(err, filesafe.ErrSymlinkTarget), errors.Is(err, filesafe.ErrNotRegular):
+		s.artifactGone(claimsFile)
+		return nil, true, fmt.Errorf("%w: not a regular file", errClaimsInvalid)
 	case err != nil:
 		return nil, true, err
-	case !fi.Mode().IsRegular():
-		return nil, true, fmt.Errorf("%w: not a regular file (%s)", errClaimsInvalid, fi.Mode().Type())
-	case fi.Size() > claimsCeiling(maxEntries):
+	}
+	defer func() { _ = f.Close() }()
+	s.readReach(claimsFile, f)
+	if fi.Size() > claimsCeiling(maxEntries) {
 		return nil, true, fmt.Errorf("%w: %d bytes, over the %d-byte ceiling", errClaimsInvalid, fi.Size(), claimsCeiling(maxEntries))
 	}
-	data, err := readBoundedInRoot(ctx, s.root, claimsFile, claimsCeiling(maxEntries))
+	data, err := readBoundedFile(ctx, f, claimsCeiling(maxEntries))
 	if err != nil {
 		return nil, true, err
 	}
@@ -176,10 +183,15 @@ const claimsUnwritableMsg = "the flat ownership record could not be written; thi
 
 // loadClaims loads the ownership record before a flat scanner's first scan.
 // Nothing about the record fails a scan or health: a record it cannot use is
-// reported and replaced by the next ownership change.
+// reported and replaced by the next ownership change. A read that fails once
+// ctx, the process's stop signal, has ended is no verdict on the record: it logs
+// nothing and leaves the record unloaded, and the scan ends as a shutdown.
 func (s *Scanner) loadClaims(ctx context.Context, out *store) {
-	s.claimsLoaded = true
 	claims, found, err := out.readClaims(ctx, s.opts.MaxScanEntries)
+	if err != nil && ctx.Err() != nil {
+		return
+	}
+	s.claimsLoaded = true
 	switch {
 	case err != nil:
 		slog.Warn(claimsUnreadableMsg,

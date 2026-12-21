@@ -60,8 +60,7 @@ Health tracks only failures a restart can clear, plus a collision a restart keep
 - An unreadable path below `/input`, a symlink that points outside the mount or is absolute, or a folder where a certificate file belongs, unless the source behind it already had a conversion failure.
 - A relative source symlink whose target does not exist inside `/input`, which counts as a deleted source.
 - An `/input` tree larger than `MAX_SCAN_ENTRIES`.
-- A folder below `/output` more permissive than `0750`, or a file more permissive than `0600`.
-- An `/output` folder that anyone besides its owner can reach, or whose reach cannot be shown.
+- A file cert-converter wrote in `/output` that anyone besides its owner can reach, or whose reach cannot be shown.
 - A refused replacement of an output cert-converter could not read or verify.
 - Files kept from a previous `OUTPUT_LAYOUT`.
 - An `INPUT_EXCLUDE_PATHS` value that covers every source found.

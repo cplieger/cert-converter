@@ -3,11 +3,11 @@ package mounts
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/cplieger/go/filesafe"
@@ -328,6 +328,17 @@ func TestWarnOutputNotWritable_probes_with_the_artifact_mode(t *testing.T) {
 
 	warnOutputNotWritable(t.Context(), root)
 
+	if !slices.Contains(got, filesafe.WriteOption(quiet)) {
+		t.Errorf("warnOutputNotWritable probed without the quiet logger option: filesafe would report the probe's reach a second time")
+	}
+	// filesafe returns ErrModeNotStored from a probe only when a mkdir option asks
+	// it to create a folder; replayed into a missing folder, these options must not.
+	if _, err := filesafe.WriteFileInRoot(t.Context(), root, "missing/replay", []byte("x"), got...); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a write with the probe's options into a missing folder = %v, want fs.ErrNotExist: the probe asks filesafe to create folders, the one case where it can refuse with ErrModeNotStored", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the replay created the folder %q (stat %v)", "missing", err)
+	}
 	if _, err := filesafe.WriteFileInRoot(t.Context(), root, "replay", []byte("x"), got...); err != nil {
 		t.Fatalf("Setup: WriteFileInRoot(replay) with the probe's options: %v", err)
 	}
@@ -424,24 +435,6 @@ func TestWarnOutputNotWritable_maps_every_probe_stage_to_its_own_warning(t *test
 				"stage": filesafe.ProbePhaseSync.String(),
 				"remediation": "the directory entry was accepted and the data was not, so this is not an ownership problem: " +
 					"check free space and any quota on the filesystem backing " + dir,
-			},
-			wantAbsent: "cleanup",
-		},
-		{
-			name: "a volume that does not keep the owner-only mode is not an ownership problem",
-			res: filesafe.ProbeResult{
-				Dir: dir, Phase: filesafe.ProbePhaseCreate,
-				Err: fmt.Errorf("%w: %s asked -rw------- stored -rw-rw----", filesafe.ErrModeNotStored, leakedPath),
-			},
-			wantMsg:     wantOutputNotWritableMsg,
-			wantWarns:   1,
-			wantRecords: 1,
-			wantAttrs: map[string]string{
-				"stage": filesafe.ProbePhaseCreate.String(),
-				"remediation": "the filesystem backing " + dir + " did not keep mode 0600 on a new file, so this is not an " +
-					"ownership problem: remove the inheritable ACL entries that widen new files there (on ZFS, the " +
-					"inherited group@/everyone@ entries or the dataset's aclinherit setting), or mount a filesystem " +
-					"that stores Unix file modes",
 			},
 			wantAbsent: "cleanup",
 		},
