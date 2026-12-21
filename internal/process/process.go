@@ -340,7 +340,7 @@ func (s *Scanner) Run(ctx context.Context) (ScanResult, error) {
 	if s.opts.FormatsExplicit {
 		cleanupFormats = outputpolicy.Formats{PFX: true, PEM: true}
 	}
-	out := &store{root: outHandle, standing: s.standing, reach: s.fileReach, maxEntries: s.opts.MaxScanEntries, formats: cleanupFormats}
+	out := &store{root: outHandle, reach: s.fileReach, maxEntries: s.opts.MaxScanEntries, formats: cleanupFormats}
 	if now := sweepClock(); s.lastSweep.IsZero() || now.Sub(s.lastSweep) >= staleTempAge {
 		// A temp is only a candidate once it is staleTempAge old, so sweeping more
 		// often than that re-walks the whole output tree to find nothing new.

@@ -539,7 +539,7 @@ func TestReportVerdict_clears_unreached_per_path_conditions_only_after_a_whole_t
 			if tc.wantCleared {
 				sw.reach.enterDir(".")
 			}
-			s.reportVerdict(&result, &store{standing: s.standing}, sw, nil)
+			s.reportVerdict(&result, &store{}, sw, nil)
 			for _, key := range held {
 				if cleared := countClears(logs, key.kind) == 1; cleared != tc.wantCleared {
 					t.Errorf("%s cleared = %v, want %v; log = %q", key.kind, cleared, tc.wantCleared, logs.Messages())

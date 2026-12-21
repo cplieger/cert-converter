@@ -36,9 +36,6 @@ const outputPermRemediation = "check /output ownership and permissions for the U
 // store owns every touch of the output tree.
 type store struct {
 	root *os.Root
-	// standing carries the standing conditions across scans; nil reports every
-	// finding as new.
-	standing *standing
 	// reach is the reach reading of every file this app wrote or found in /output,
 	// carried across scans.
 	reach *fileReaches
