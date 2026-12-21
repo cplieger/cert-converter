@@ -154,7 +154,7 @@ func TestErrorAttributes_are_sanitized_at_the_emit_sites(t *testing.T) {
 		// The error, not the path, carries the untrusted name here: os.Root
 		// reports the name it refused inside a PathError.
 		readErr := &fs.PathError{Op: "openat", Path: hostileStem + ".crt", Err: fs.ErrPermission}
-		sw := &scanWalk{}
+		sw := &scanWalk{log: testLog}
 		logs := captureLogs(t)
 
 		if got := sw.noteUnreadableInput(hostileStem+".crt", hostileStem+".crt", "certificate", readErr); got != statusUnreadable {
@@ -201,13 +201,13 @@ func TestErrorAttributes_are_sanitized_at_the_emit_sites(t *testing.T) {
 		// The health-neutral arm, message taken from the production const
 		// rather than spelled out (the shorter records above already pin the
 		// rewording guard).
-		(&scanWalk{standing: newStanding()}).reportWriteFailure(hostileStem+".crt", hostileStem+".pfx", refused, statusUnwritable)
+		(&scanWalk{log: testLog, standing: newStanding()}).reportWriteFailure(hostileStem+".crt", hostileStem+".pfx", refused, statusUnwritable)
 		assertErrorAttrSanitized(t, logs, unreplaceableArtifactMsg, refused.Error())
 
 		// The loud arm reaches the operator through failEntry, a different
 		// emit site with its own gate.
 		logs = captureLogs(t)
-		(&scanWalk{standing: newStanding()}).reportWriteFailure(hostileStem+".crt", hostileStem+".pfx", refused, statusFailed)
+		(&scanWalk{log: testLog, standing: newStanding()}).reportWriteFailure(hostileStem+".crt", hostileStem+".pfx", refused, statusFailed)
 		assertErrorAttrSanitized(t, logs, "conversion failed", refused.Error())
 	})
 }

@@ -31,7 +31,7 @@ func TestFlatAllowsRemoval_readsTheFilesystemAtCallTime(t *testing.T) {
 	defer func() { _ = outRoot.Close() }()
 	rp := &reaper{
 		src:        &source{root: inRoot},
-		out:        &store{root: outRoot},
+		out:        &store{root: outRoot, log: testLog, audit: testLog},
 		mode:       outputpolicy.LifecycleSync,
 		layoutMode: outputpolicy.LayoutFlat,
 		formats:    outputpolicy.Formats{PFX: true},
@@ -100,7 +100,7 @@ func TestProcessFlatSources_cancelledBatchPropagatesCancellation(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	sw := &scanWalk{
+	sw := &scanWalk{log: testLog,
 		pendingSources: []string{"issuer-a/shared/site.pfx", "issuer-b/shared/site.pfx"},
 		results:        nil,
 	}

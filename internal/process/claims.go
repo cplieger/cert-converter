@@ -152,8 +152,7 @@ func (s *store) readClaims(ctx context.Context, maxEntries int) (claims map[stri
 var errArtifactFound = errors.New("output artifact found")
 
 // holdsArtifacts reports whether /output may hold an artifact of either format:
-// one is there, or the bounded walk could not finish for a reason other than
-// shutdown.
+// one is there, or the bounded walk could not finish.
 func (s *store) holdsArtifacts(ctx context.Context) bool {
 	budget := scanbudget.NewCounter(s.maxEntries)
 	every := outputpolicy.Formats{PFX: true, PEM: true}
@@ -168,7 +167,7 @@ func (s *store) holdsArtifacts(ctx context.Context) bool {
 		}
 		return nil
 	})
-	return err != nil && !IsShutdown(err)
+	return err != nil
 }
 
 // claimsRebuiltMsg reports a flat start with artifacts in /output and no record.
@@ -193,12 +192,12 @@ func (s *Scanner) loadClaims(ctx context.Context, out *store) {
 	s.claimsLoaded = true
 	switch {
 	case err != nil:
-		slog.Warn(claimsUnreadableMsg,
+		out.log.Warn(claimsUnreadableMsg,
 			attrCondition, condClaimsUnreadable, "path", logtext.Path(claimsFile), "error", logtext.Path(err.Error()),
 			"remediation", "delete the file; cert-converter writes a new one at the next ownership change")
 	case !found:
 		if out.holdsArtifacts(ctx) {
-			slog.Warn(claimsRebuiltMsg, attrCondition, condClaimsRebuilt, "path", logtext.Path(claimsFile))
+			out.log.Warn(claimsRebuiltMsg, attrCondition, condClaimsRebuilt, "path", logtext.Path(claimsFile))
 		}
 	default:
 		s.claims = claims
@@ -212,12 +211,12 @@ func (s *Scanner) loadClaims(ctx context.Context, out *store) {
 func (s *Scanner) persistClaims(ctx context.Context, out *store) {
 	key := standingKey{kind: condClaimsUnwritable}
 	if s.claimsPersisted == nil && len(s.claims) == 0 {
-		s.standing.clear(key)
+		s.standing.clear(out.log, key)
 		return
 	}
 	data, err := encodeClaims(s.claims)
 	if err == nil && bytes.Equal(data, s.claimsPersisted) {
-		s.standing.clear(key)
+		s.standing.clear(out.log, key)
 		return
 	}
 	if err == nil {
@@ -228,18 +227,16 @@ func (s *Scanner) persistClaims(ctx context.Context, out *store) {
 	}
 	if err != nil {
 		level := slog.LevelDebug
-		// The write runs past a stop, but a failure that overlapped it is no
-		// standing condition: the stop wins.
-		if ctx.Err() == nil && s.standing.report(key, 1) {
+		if s.standing.report(key, 1) {
 			level = slog.LevelWarn
 		}
-		slog.Log(context.Background(), level, claimsUnwritableMsg,
+		out.log.Log(context.Background(), level, claimsUnwritableMsg,
 			attrCondition, condClaimsUnwritable, "path", logtext.Path(claimsFile), "error", logtext.Path(err.Error()),
 			"remediation", "make /output writable by the app's user; until then a restart forgets which input owns each flat artifact")
 		return
 	}
 	s.claimsPersisted = data
-	s.standing.clear(key)
+	s.standing.clear(out.log, key)
 }
 
 // replaceLinkAt removes a symlink at the /output root entry rel, so the atomic

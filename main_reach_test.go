@@ -39,7 +39,7 @@ func TestRunWatcher_hands_the_start_reach_to_the_scanner(t *testing.T) {
 	t.Cleanup(func() { verifyVolumes = prevVerify })
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	first := make(chan process.ScanResult, 1)
+	first := make(chan *process.ScanResult, 1)
 	prev := watchCallback
 	watchCallback = func(s *process.Scanner, _ *obs.Reporter, _ *health.Status, _ *readiness) func(context.Context, bool) {
 		return func(ctx context.Context, _ bool) {

@@ -11,8 +11,8 @@ import (
 )
 
 // TestScannerRun_cancelled_context_aborts_and_keeps_prior_output pins the
-// shutdown path: a cancelled context aborts the walk with context.Canceled,
-// converts nothing, and leaves the bundle already on disk untouched. An aborted
+// shutdown path: a cancelled context ends the scan with context.Canceled and no
+// report, and leaves the bundle already on disk untouched. An aborted
 // scan that rewrote or removed output would force a full, timestamp-churning
 // reconversion on the next clean cycle (and re-replicate every bundle
 // downstream), so the follow-up scan must still report the pair as unchanged.
@@ -43,8 +43,8 @@ func TestScannerRun_cancelled_context_aborts_and_keeps_prior_output(t *testing.T
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run(cancelled ctx) error = %v, want context.Canceled", err)
 	}
-	if res2.Total != 0 || res2.Converted != 0 {
-		t.Errorf("Run(cancelled ctx) = %+v, want Total 0 Converted 0 (no entry processed after cancellation)", res2)
+	if res2 != nil {
+		t.Errorf("Run(cancelled ctx) = %+v, want no report", res2)
 	}
 
 	res3, err := scanner.Run(t.Context())

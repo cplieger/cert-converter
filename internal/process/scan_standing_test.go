@@ -201,14 +201,14 @@ func writeBrokenPair(t *testing.T, dir, stem, body string) {
 // runScans runs n complete scans and fails the test on any scan error.
 func runScans(t *testing.T, scanner *Scanner, n int) ScanResult {
 	t.Helper()
-	var res ScanResult
+	var res *ScanResult
 	for scan := range n {
 		var err error
 		if res, err = scanner.Run(t.Context()); err != nil {
 			t.Fatalf("scan %d: Run = %v", scan+1, err)
 		}
 	}
-	return res
+	return *res
 }
 
 // TestScannerRun_logs_a_standing_conversion_failure_when_it_changes pins the
@@ -535,11 +535,11 @@ func TestReportVerdict_clears_unreached_per_path_conditions_only_after_a_whole_t
 			}
 			s.standing.beginScan()
 			result := tc.result
-			sw := &scanWalk{expected: map[string]struct{}{}}
+			sw := &scanWalk{log: testLog, expected: map[string]struct{}{}}
 			if tc.wantCleared {
 				sw.reach.enterDir(".")
 			}
-			s.reportVerdict(&result, &store{}, sw, nil)
+			s.reportVerdict(&result, &store{log: testLog}, sw, nil)
 			for _, key := range held {
 				if cleared := countClears(logs, key.kind) == 1; cleared != tc.wantCleared {
 					t.Errorf("%s cleared = %v, want %v; log = %q", key.kind, cleared, tc.wantCleared, logs.Messages())

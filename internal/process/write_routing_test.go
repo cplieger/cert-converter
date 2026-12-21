@@ -323,7 +323,7 @@ func TestWriteRefusalCause_states_both_facts_for_every_declared_cause(t *testing
 // on every normal container stop.
 //
 // Runs serially: it swaps the write seam.
-func TestStoreWrite_a_refusal_stays_unwrappable_so_a_cancelled_write_reads_as_shutdown(t *testing.T) {
+func TestStoreWrite_a_cancellation_shaped_refusal_under_a_live_scan_keeps_the_loud_class(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Chmod(dir, outputDirMode); err != nil {
 		t.Fatalf("setup: Chmod(dir): %v", err)
@@ -335,17 +335,9 @@ func TestStoreWrite_a_refusal_stays_unwrappable_so_a_cancelled_write_reads_as_sh
 	if refusal == nil {
 		t.Fatal("store.write(cancelled) = nil, want a refusal")
 	}
-	if !errors.Is(refusal, context.Canceled) {
-		t.Errorf("errors.Is(store.write(cancelled), context.Canceled) = false, want true: the refusal has"+
-			" to stay unwrappable, or IsShutdown reports a normal SIGTERM as a conversion failure at"+
-			" ERROR and pages an operator. Got %q", refusal.Error())
-	}
-	if !IsShutdown(refusal) {
-		t.Error("IsShutdown(store.write(cancelled)) = false, want true: this is the exact call" +
-			" failEntry makes to choose Debug over ERROR")
-	}
-	// And the classification still travelled: a cancelled write is not one of the volume's
-	// steady-state conditions, so it keeps the loud class.
+	// The scan's context is live, so this is no stop: only Run's decision on ctx
+	// makes one, and a cancelled write is not one of the volume's steady-state
+	// conditions, so it keeps the loud class.
 	if got := refusal.cause(); got != refusalTransient {
 		t.Errorf("store.write(cancelled).cause() = %v, want refusalTransient", got)
 	}
@@ -866,11 +858,11 @@ func mustAnalyse(t *testing.T, certPEM, keyPEM []byte) convert.Analysis {
 	return analysis
 }
 
-// TestScannerRun_inspect_cancelled_by_shutdown_is_reported_quietly pins the quiet
-// direction of the one producer of "failed to inspect existing pfx": inspect's only
-// error returns are shutdown races, so that arm must route through failEntry's
-// shutdown split or every SIGTERM mid-inspect logs an ERROR. A cancelled inspect must
-// also not read as "stale", or every in-flight pair would be rewritten at shutdown.
+// TestScannerRun_inspect_cancelled_by_shutdown_is_reported_quietly pins the one
+// producer of "failed to inspect existing pfx" under a stop: inspect's only error
+// returns are stops, and Run publishes nothing of a stopped scan, so a SIGTERM
+// mid-inspect logs no ERROR. A cancelled inspect must also not read as "stale", or
+// every in-flight pair would be rewritten at shutdown.
 // Runs serially: it swaps slog.Default() and the read seam.
 func TestScannerRun_inspect_cancelled_by_shutdown_is_reported_quietly(t *testing.T) {
 	certsRoot := t.TempDir()
@@ -895,31 +887,14 @@ func TestScannerRun_inspect_cancelled_by_shutdown_is_reported_quietly(t *testing
 	}
 	t.Cleanup(func() { readBoundedFile = prevRead })
 
-	logs := captureLogs(t)
-	res, err := New(&Options{
+	scanner := New(&Options{
 		CertsRoot: certsRoot,
 		OutRoot:   outRoot,
 		Password:  masked.NewSecret("pw"),
 		Encoder:   convert.EncNameModern2023,
-	}).Run(ctx)
-
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("Run(cancelled during inspect) error = %v, want context.Canceled: without the walk-level"+
-			" cancellation the caller reports a completed scan whose failed count is a shutdown artifact", err)
-	}
-	if res.Failed != 1 {
-		t.Errorf("Run(cancelled during inspect) Failed = %d, want 1: the entry's outcome is recorded, and the"+
-			" returned error is what keeps it from reaching the health marker", res.Failed)
-	}
-	if got := logs.CountLevel(slog.LevelDebug, "failed to inspect existing pfx (shutdown)"); got != 1 {
-		t.Errorf("Run(cancelled during inspect) logged %q at DEBUG %d times, want exactly 1: the README's"+
-			" alert drops the (shutdown) variant, so this wording and level are the operator contract: %q",
-			"failed to inspect existing pfx (shutdown)", got, logs.Messages())
-	}
-	if got := logs.CountLevel(slog.LevelError, "failed to inspect existing pfx"); got != 0 {
-		t.Errorf("Run(cancelled during inspect) logged %q at ERROR %d times, want 0: a routine SIGTERM must"+
-			" not log a failure: %q", "failed to inspect existing pfx", got, logs.Messages())
-	}
+	})
+	logs := captureLogs(t)
+	requireStopped(t, logs)(scanner.Run(ctx))
 	if got, _ := readBundle(t, pfxPath); !bytes.Equal(got, prior) {
 		t.Errorf("Run(cancelled during inspect) left %d bytes at the output path, want the %d it found: a"+
 			" shutdown is neither current nor stale, so nothing may be rewritten on the way out", len(got), len(prior))

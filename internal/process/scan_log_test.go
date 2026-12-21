@@ -27,21 +27,20 @@ func TestFailEntry_levels(t *testing.T) {
 		wantLevel slog.Level
 	}{
 		{errors.New("permission denied"), "real failure logs at error", "conversion failed", slog.LevelError},
-		{context.Canceled, "cancellation logs at debug", "conversion failed (shutdown)", slog.LevelDebug},
-		{context.DeadlineExceeded, "deadline exceeded logs at debug", "conversion failed (shutdown)", slog.LevelDebug},
-		{errors.Join(errors.New("read certificate"), context.Canceled), "wrapped cancellation logs at debug", "conversion failed (shutdown)", slog.LevelDebug},
+		// A cancellation-shaped error under a live scan is an ordinary failure: only
+		// Run's own stop decision, on ctx, makes a scan a shutdown.
+		{context.Canceled, "cancellation-shaped failure logs at error", "conversion failed", slog.LevelError},
+		{errors.Join(errors.New("read certificate"), context.Canceled), "wrapped cancellation logs at error", "conversion failed", slog.LevelError},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			logs := captureLogs(t)
 
-			if got := failEntry("example.com/tls.crt", "conversion failed", tt.err); got != statusFailed {
+			if got := failEntry(testLog, "example.com/tls.crt", "conversion failed", tt.err); got != statusFailed {
 				t.Errorf("failEntry(%v) = %v, want statusFailed", tt.err, got)
 			}
 
-			// CountExact: the shutdown variant is a SUPERSTRING of the plain message, so
-			// a substring check would let the wrong one pass for the real-failure case.
 			if got := logs.CountExact(tt.wantMsg); got != 1 {
 				t.Errorf("failEntry(%v) logged %q, want %s", tt.err, logs.Messages(), tt.wantMsg)
 			}
@@ -100,7 +99,7 @@ func TestReadPair_distinguishes_a_missing_key_from_an_unstattable_one(t *testing
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = inHandle.Close() })
-	sw := &scanWalk{src: &source{root: inHandle}, observations: newObservationLog(0)}
+	sw := &scanWalk{log: testLog, src: &source{root: inHandle}, observations: newObservationLog(0)}
 
 	for _, tt := range []struct {
 		certRel, keyRel, wantMsg string
@@ -160,7 +159,7 @@ func TestLogScanOutcome_flags_an_input_tree_with_no_certificate_pairs(t *testing
 		t.Run(tt.name, func(t *testing.T) {
 			logs := captureLogs(t)
 
-			logInputCoverageWarnings(newStanding(), &tt.result, tt.walkErr, tt.walkErr == nil && tt.result.inputFullyEnumerated())
+			logInputCoverageWarnings(testLog, newStanding(), &tt.result, tt.walkErr, tt.walkErr == nil && tt.result.inputFullyEnumerated())
 
 			if got := logs.Contains(wantMsg); got != tt.wantWarn {
 				t.Errorf("logScanOutcome(%+v, %v) logged %q; empty-input notice present = %v, want %v",
@@ -204,7 +203,7 @@ func TestLogScanOutcome_flags_an_input_tree_whose_certs_all_lack_a_key(t *testin
 		t.Run(tt.name, func(t *testing.T) {
 			logs := captureLogs(t)
 
-			logInputCoverageWarnings(newStanding(), &tt.result, tt.walkErr, tt.walkErr == nil && tt.result.inputFullyEnumerated())
+			logInputCoverageWarnings(testLog, newStanding(), &tt.result, tt.walkErr, tt.walkErr == nil && tt.result.inputFullyEnumerated())
 
 			if got := logs.Contains(wantMsg); got != tt.wantWarn {
 				t.Errorf("logScanOutcome(%+v, %v) logged %q; all-orphan notice present = %v, want %v",
@@ -250,26 +249,26 @@ func TestLogConversionObservations_levels(t *testing.T) {
 	} {
 		t.Run(string(tc.kind), func(t *testing.T) {
 			logs := captureLogs(t)
-			logConversionObservations("example.com/tls.crt", []convert.Observation{
+			logConversionObservations(testLog, "example.com/tls.crt", []convert.Observation{
 				{Kind: tc.kind, Detail: "detail text"},
 			})
 			const msg = "cert input observation"
 			if !logs.Contains(msg) {
-				t.Fatalf("logConversionObservations(%s) logged %q, want a record", tc.kind, logs.Messages())
+				t.Fatalf("logConversionObservations(testLog, %s) logged %q, want a record", tc.kind, logs.Messages())
 			}
 			if got := logs.CountLevel(tc.wantLevel, msg); got != 1 {
-				t.Errorf("logConversionObservations(%s) logged at %s %d times, want 1: %q", tc.kind, tc.wantLevel, got, logs.Messages())
+				t.Errorf("logConversionObservations(testLog, %s) logged at %s %d times, want 1: %q", tc.kind, tc.wantLevel, got, logs.Messages())
 			}
 			// Keyed attributes: the kind must be the `kind` attribute, not text that
 			// happens to appear in the detail or the path.
 			for key, want := range map[string]string{"kind": string(tc.kind), "path": "example.com/tls.crt"} {
 				if !logs.HasAttr(msg, capture.AttrName(key), want) {
 					got, _ := logs.AttrValue(msg, capture.AttrName(key))
-					t.Errorf("logConversionObservations(%s) logged %s=%q, want %q", tc.kind, key, got, want)
+					t.Errorf("logConversionObservations(testLog, %s) logged %s=%q, want %q", tc.kind, key, got, want)
 				}
 			}
 			if !logs.AttrContains(msg, "detail", "detail") {
-				t.Errorf("logConversionObservations(%s) carries no detail attribute", tc.kind)
+				t.Errorf("logConversionObservations(testLog, %s) carries no detail attribute", tc.kind)
 			}
 		})
 	}
@@ -281,9 +280,9 @@ func TestLogConversionObservations_levels(t *testing.T) {
 // cert per renewal. Runs serially: it swaps slog.Default().
 func TestLogConversionObservations_is_silent_without_observations(t *testing.T) {
 	logs := captureLogs(t)
-	logConversionObservations("example.com/tls.crt", nil)
+	logConversionObservations(testLog, "example.com/tls.crt", nil)
 	if logs.Len() != 0 {
-		t.Errorf("logConversionObservations(no observations) logged %q, want no output at all", logs.Messages())
+		t.Errorf("logConversionObservations(testLog, no observations) logged %q, want no output at all", logs.Messages())
 	}
 }
 
@@ -346,9 +345,11 @@ func TestNoteUnreadableInput_levels(t *testing.T) {
 			wantLevel: slog.LevelWarn, wantStatus: statusUnreadable,
 		},
 		{
-			err: context.Canceled, name: "a cancelled read is the shutdown, not an unreadable path", what: "certificate",
-			inputRel: "tls.crt", wantMsg: "certificate read interrupted by shutdown",
-			wantLevel: slog.LevelDebug, wantStatus: statusUnreadable,
+			// A cancellation-shaped error under a live scan is an ordinary failure:
+			// only Run's decision on ctx makes a scan a shutdown.
+			err: context.Canceled, name: "a cancellation-shaped read error under a live scan warns", what: "certificate",
+			inputRel: "tls.crt", wantMsg: "cannot read certificate",
+			wantLevel: slog.LevelWarn, wantStatus: statusUnreadable,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -361,7 +362,7 @@ func TestNoteUnreadableInput_levels(t *testing.T) {
 				t.Fatalf("setup: os.OpenRoot: %v", err)
 			}
 			t.Cleanup(func() { _ = root.Close() })
-			sw := &scanWalk{src: &source{root: root}}
+			sw := &scanWalk{log: testLog, src: &source{root: root}}
 			logs := captureLogs(t)
 
 			if got := sw.noteUnreadableInput(logRel, tc.inputRel, tc.what, tc.err); got != tc.wantStatus {
@@ -450,7 +451,7 @@ func TestLogScanOutcome_flags_an_input_tree_whose_certs_partially_lack_a_key(t *
 		t.Run(tt.name, func(t *testing.T) {
 			logs := captureLogs(t)
 
-			logInputCoverageWarnings(newStanding(), &tt.result, tt.walkErr, tt.walkErr == nil && tt.result.inputFullyEnumerated())
+			logInputCoverageWarnings(testLog, newStanding(), &tt.result, tt.walkErr, tt.walkErr == nil && tt.result.inputFullyEnumerated())
 
 			if got := logs.Contains(wantMsg); got != tt.wantWarn {
 				t.Errorf("logScanOutcome(%+v, %v) logged %q; partial-orphan notice present = %v, want %v",
@@ -583,7 +584,7 @@ func TestLogScanOutcome_reports_observed_per_path_counts_when_the_entry_budget_s
 		t.Run(tt.name, func(t *testing.T) {
 			logs := captureLogs(t)
 
-			logInputCoverageWarnings(newStanding(), &tt.result, tt.walkErr, tt.walkErr == nil && tt.result.inputFullyEnumerated())
+			logInputCoverageWarnings(testLog, newStanding(), &tt.result, tt.walkErr, tt.walkErr == nil && tt.result.inputFullyEnumerated())
 
 			if got := logs.Contains(unreadableMsg); got != tt.wantUnreadable {
 				t.Errorf("logScanOutcome(%+v, %v) logged %q; unreadable notice present = %v, want %v",

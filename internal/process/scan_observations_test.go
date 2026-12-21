@@ -244,8 +244,8 @@ func TestObservationLog_reports_a_new_time_derived_observation_without_input_cha
 		Kind:   convert.ObsIdentityExpired,
 		Detail: "selected identity expired at 2026-01-01T00:00:00Z",
 	}}
-	o.note("tls.crt", fp, expired)
-	o.note("tls.crt", fp, expired)
+	o.note(testLog, "tls.crt", fp, expired)
+	o.note(testLog, "tls.crt", fp, expired)
 
 	if got := countObservation(logs, convert.ObsIdentityExpired); got != 1 {
 		t.Fatalf("same input with a newly derived expiry observation logged %d times, want exactly 1", got)
@@ -275,7 +275,7 @@ func TestObservationLog_forgetPair_spends_wholeness_without_resetting_deduplicat
 		Detail: "selected leaf is not the first block",
 	}}
 
-	o.note("tls.crt", fp, obs)
+	o.note(testLog, "tls.crt", fp, obs)
 	if !o.completedPair("tls.crt") {
 		t.Fatal("completedPair after note = false, want true: note is reached only past readPair's success")
 	}
@@ -287,7 +287,7 @@ func TestObservationLog_forgetPair_spends_wholeness_without_resetting_deduplicat
 	}
 
 	// Same bytes, same observations, one scan later. The de-duplication must hold.
-	o.note("tls.crt", fp, obs)
+	o.note(testLog, "tls.crt", fp, obs)
 	if got := countObservation(logs, convert.ObsLeafNotFirst); got != 1 {
 		t.Errorf("unchanged input re-read after forgetPair logged %d leaf-not-first observations, want exactly 1: spending the vanish grace must not reset the WARN de-duplication",
 			got)
@@ -296,7 +296,7 @@ func TestObservationLog_forgetPair_spends_wholeness_without_resetting_deduplicat
 	// A COMPLETE walk that no longer sees the path prunes both halves, so a pair that
 	// comes back is reported once again.
 	o.forget(func(string) bool { return false })
-	o.note("tls.crt", fp, obs)
+	o.note(testLog, "tls.crt", fp, obs)
 	if got := countObservation(logs, convert.ObsLeafNotFirst); got != 2 {
 		t.Errorf("input re-read after forget logged %d leaf-not-first observations in total, want 2: forget prunes the signature as well as the wholeness",
 			got)

@@ -243,7 +243,7 @@ func holdsThroughAbort(t *testing.T, name, field, out string) {
 	scanner := process.New(&process.Options{CertsRoot: in, OutRoot: out, Password: masked.NewSecret("pw")})
 	scanOnce := func() map[string]string {
 		result, err := scanner.Run(t.Context())
-		return renderRecord(t, &Scan{Result: result, Err: err})
+		return renderRecord(t, &Scan{Result: *result, Err: err})
 	}
 	empty := scanOnce()
 	if err := os.Rename(in, in+".away"); err != nil {

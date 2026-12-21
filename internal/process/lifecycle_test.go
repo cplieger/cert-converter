@@ -489,25 +489,15 @@ func TestReapConfirmed_cancelled_context_stops_before_deletion(t *testing.T) {
 	}
 }
 
-// TestReapConfirmed_shutdown_reports_the_candidates_it_has_not_reached pins what the two
-// shutdown records in reapConfirmed's loop COUNT, which is the half a "did it delete
-// anything" assertion cannot see.
+// TestReapConfirmed_a_stop_before_the_unlink_removes_nothing pins the loop's
+// pre-unlink guard: a stop observed after the second candidate's re-check
+// removes nothing and returns the stop. The guard logs nothing of its own, since
+// Run publishes no record of a stopped scan.
 //
-// `remaining` answers one operator question — how much of this batch did the shutdown
-// leave undone — so it must be derived from the loop's POSITION, not from the deletion
-// count. len(orphaned)-deleted charges every candidate the loop already examined and
-// legitimately skipped (a certificate that came back, a key still present, a removal the
-// store refused) to the outstanding work, so a batch that was fully examined and
-// deliberately deleted nothing reports its whole length as remaining. Both guards in the
-// loop abandon it before candidate i's unlink, so the accurate answer is len(orphaned)-i
-// and both must give it: two records for one condition in one loop that disagree about
-// their scope are worse than either alone.
-//
-// The fixture makes the two arithmetics differ: candidate one is skipped because its
-// certificate came back, so at candidate two's pre-unlink guard deleted is still 0 while
-// i is 1. Reverting either guard to len(orphaned)-deleted reports remaining=2.
+// Candidate one is examined and skipped because its certificate came back, so the
+// stop lands at candidate two's pre-unlink guard, after its re-check said remove.
 // Serial: it swaps the package's reap-wait var and slog's default.
-func TestReapConfirmed_shutdown_reports_the_candidates_it_has_not_reached(t *testing.T) {
+func TestReapConfirmed_a_stop_before_the_unlink_removes_nothing(t *testing.T) {
 	logs := captureLogs(t)
 	out := t.TempDir()
 	for _, name := range []string{"back.pfx", "gone.pfx"} {
@@ -515,15 +505,13 @@ func TestReapConfirmed_shutdown_reports_the_candidates_it_has_not_reached(t *tes
 			t.Fatal(err)
 		}
 	}
-	// back.crt is present again: the ordinary producer transaction the delay exists for,
-	// so this candidate is examined and skipped rather than deleted.
 	in := t.TempDir()
 	if err := os.WriteFile(filepath.Join(in, "back.crt"), []byte("cert"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	stubReapWait(t, func(context.Context) error { return nil })
-	// The Err() sequence: back's top-of-loop guard, gone's top-of-loop guard, and
-	// finally gone's pre-unlink guard, which is the one under test.
+	// The Err() sequence: back's re-check, gone's re-check, and finally gone's
+	// pre-unlink guard, which is the one under test.
 	calls := 0
 	ctx := cancelAfterNChecks{Context: t.Context(), calls: &calls, live: 2}
 
@@ -536,45 +524,21 @@ func TestReapConfirmed_shutdown_reports_the_candidates_it_has_not_reached(t *tes
 	if deleted != 0 {
 		t.Errorf("reapConfirmed(cancelled before every unlink) deleted = %d, want 0", deleted)
 	}
-	const msg = "orphan removal interrupted by shutdown"
-	if got := logs.CountExact(msg); got != 1 {
-		t.Fatalf("reapConfirmed logged %q %d times, want exactly 1 (logs %v)", msg, got, logs.Messages())
+	for _, name := range []string{"back.pfx", "gone.pfx"} {
+		if _, statErr := os.Stat(filepath.Join(out, name)); statErr != nil {
+			t.Errorf("%s was deleted after the stop was observed: %v", name, statErr)
+		}
 	}
-	if got, ok := logs.AttrValueExact(msg, "remaining"); !ok || got != "1" {
-		t.Errorf("reapConfirmed(shutdown at candidate 2 of 2, one already examined and skipped) logged remaining=%q, want \"1\": a candidate this loop already examined is not outstanding work", got)
-	}
-	if got, ok := logs.AttrValueExact(msg, "removed"); !ok || got != "0" {
-		t.Errorf("reapConfirmed logged removed=%q, want \"0\": nothing was unlinked", got)
-	}
-	// The sibling guard at the top of the loop carries the cancellation cause; one
-	// condition reported two ways must not drop it on one of them.
-	if _, ok := logs.AttrValueExact(msg, "error"); !ok {
-		t.Errorf("reapConfirmed's pre-unlink shutdown record carries no %q attribute, unlike the same loop's re-check guard", "error")
+	if got := logs.Count("shutdown"); got != 0 {
+		t.Errorf("reapConfirmed logged %d records about the stop, want none: %q", got, logs.Messages())
 	}
 }
 
-// TestReapConfirmed_shutdown_at_the_recheck_reports_the_candidates_it_has_not_reached
-// pins the FIRST of reapConfirmed's two shutdown records: the one that fires when the
-// cancellation is observed at the top of the loop, before that candidate's certificate
-// verdict is used.
-//
-// Its sibling above drives the PRE-UNLINK guard, and the two must agree about what
-// `remaining` counts -- the loop's POSITION, not the deletion count -- because two
-// records for one condition in one loop that disagree about their scope are worse than
-// either alone. Nothing exercised this one, so reverting it alone to
-// len(orphaned)-deleted (which charges every candidate the loop already examined and
-// legitimately skipped to the outstanding work) leaves the whole suite green while the
-// operator is told a shutdown left more of the batch undone than it did.
-//
-// The fixture makes the two arithmetics differ: candidate one is examined and skipped
-// because its certificate came back, so at candidate two's top-of-loop guard `deleted`
-// is still 0 while `i` is 1 -- len(orphaned)-i is 1, len(orphaned)-deleted is 2.
-// live: 1 is the Err() sequence: back's top-of-loop guard, then gone's, which is the one
-// under test.
+// TestReapConfirmed_a_stop_at_the_recheck_removes_nothing pins the loop's other
+// stop: the second candidate's re-check observes the stop and the loop returns
+// it with nothing removed and no record of its own.
 // Serial: it swaps the package's reap-wait var and slog's default.
-func TestReapConfirmed_shutdown_at_the_recheck_reports_the_candidates_it_has_not_reached(t *testing.T) {
-	const msg = "orphan removal interrupted by shutdown during the confirming re-check"
-
+func TestReapConfirmed_a_stop_at_the_recheck_removes_nothing(t *testing.T) {
 	logs := captureLogs(t)
 	out := t.TempDir()
 	for _, name := range []string{"back.pfx", "gone.pfx"} {
@@ -582,13 +546,12 @@ func TestReapConfirmed_shutdown_at_the_recheck_reports_the_candidates_it_has_not
 			t.Fatal(err)
 		}
 	}
-	// back.crt is present again: the ordinary producer transaction the delay exists for,
-	// so this candidate is examined and skipped rather than deleted.
 	in := t.TempDir()
 	if err := os.WriteFile(filepath.Join(in, "back.crt"), []byte("cert"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	stubReapWait(t, func(context.Context) error { return nil })
+	// The Err() sequence: back's re-check, then gone's, which is the one under test.
 	calls := 0
 	ctx := cancelAfterNChecks{Context: t.Context(), calls: &calls, live: 1}
 
@@ -601,20 +564,13 @@ func TestReapConfirmed_shutdown_at_the_recheck_reports_the_candidates_it_has_not
 	if deleted != 0 {
 		t.Errorf("reapConfirmed(cancelled before every unlink) deleted = %d, want 0", deleted)
 	}
-	if got := logs.CountExact(msg); got != 1 {
-		t.Fatalf("reapConfirmed logged %q %d times, want exactly 1: %q", msg, got, logs.Messages())
-	}
-	if got, ok := logs.AttrValueExact(msg, "remaining"); !ok || got != "1" {
-		t.Errorf("reapConfirmed(shutdown at candidate 2 of 2, one already examined and skipped) logged"+
-			" remaining=%q, want \"1\": a candidate this loop already examined is not outstanding work", got)
-	}
-	if got, ok := logs.AttrValueExact(msg, "removed"); !ok || got != "0" {
-		t.Errorf("reapConfirmed logged removed=%q, want \"0\": nothing was unlinked", got)
-	}
 	for _, name := range []string{"back.pfx", "gone.pfx"} {
 		if _, statErr := os.Stat(filepath.Join(out, name)); statErr != nil {
-			t.Errorf("%s was deleted after the shutdown was observed: %v", name, statErr)
+			t.Errorf("%s was deleted after the stop was observed: %v", name, statErr)
 		}
+	}
+	if got := logs.Count("shutdown"); got != 0 {
+		t.Errorf("reapConfirmed logged %d records about the stop, want none: %q", got, logs.Messages())
 	}
 }
 
@@ -1369,7 +1325,7 @@ func TestContentFromCurrency_maps_every_outcome(t *testing.T) {
 			}
 			logs := captureLogs(t)
 
-			content, err := contentFromCurrency(ctx, "example.com/tls.pfx", tc.res, convert.EncNameModern2023)
+			content, err := (&store{log: testLog}).contentFromCurrency(ctx, "example.com/tls.pfx", tc.res, convert.EncNameModern2023)
 
 			if gotErr := err != nil; gotErr != tc.wantErr {
 				t.Fatalf("contentFromCurrency(%s) error = %v, want an error: %v", tc.res.Reason, err, tc.wantErr)
@@ -1510,15 +1466,9 @@ func TestStoreReconcile_spares_an_orphan_whose_certificate_returns_during_the_re
 // TestStoreReconcile_shutdown_during_the_recheck_abandons_the_reap pins the
 // cancellation contract of the window itself, which is the cost of waiting at all: the
 // wait blocks the Scanner's only goroutine, so a SIGTERM arriving inside it must
-// ABANDON the reap — delete nothing — and report the cancellation the way every other
-// interrupted path in this file does, or Run logs "scan complete" and leaves the health
-// marker set for a scan that stopped halfway through the output tree.
-//
-// The Debug trace is asserted too, because it is what distinguishes abandoning the
-// window from the next guard downstream: reapConfirmed re-checks the context before
-// every unlink, so a wait whose error were dropped would still delete nothing — and
-// nothing would record that the deferral was cut short.
-// Serial: it swaps waitBeforeReap and slog.Default.
+// ABANDON the reap, deleting nothing, and return the stop, which ends the scan
+// before any further work (Run then publishes nothing of it).
+// Serial: it swaps waitBeforeReap.
 func TestStoreReconcile_shutdown_during_the_recheck_abandons_the_reap(t *testing.T) {
 	dir := t.TempDir()
 	orphan := filepath.Join(dir, "orphan.pfx")
@@ -1535,26 +1485,20 @@ func TestStoreReconcile_shutdown_during_the_recheck_abandons_the_reap(t *testing
 		cancel()
 		return ctx.Err()
 	})
-	logs := captureLogs(t)
 
 	deleted, reconcileErr := newReaper(s, newInputSource(t, t.TempDir()), outputpolicy.LifecycleSync).
 		reconcile(ctx, map[string]struct{}{},
 			&reapContext{result: ScanResult{Total: 1}, walkCompleted: true})
 
 	if !errors.Is(reconcileErr, context.Canceled) {
-		t.Errorf("reconcile(shutdown inside the re-check window) error = %v, want context.Canceled"+
-			" so Run does not report a complete scan", reconcileErr)
+		t.Errorf("reconcile(shutdown inside the re-check window) error = %v, want context.Canceled",
+			reconcileErr)
 	}
 	if deleted != 0 {
 		t.Errorf("reconcile(shutdown inside the re-check window) deleted = %d, want 0", deleted)
 	}
 	if _, statErr := os.Stat(orphan); statErr != nil {
 		t.Errorf("an orphan was deleted after the process started shutting down: %v", statErr)
-	}
-	const abandoned = "orphan removal abandoned during shutdown before the confirming re-check"
-	if logs.CountLevel(slog.LevelDebug, abandoned) != 1 {
-		t.Errorf("reconcile(shutdown inside the re-check window) logged %q, want the abandoned"+
-			" deferral named once at Debug", logs.Messages())
 	}
 }
 
@@ -1607,13 +1551,10 @@ func TestStoreReconcile_defers_once_per_batch(t *testing.T) {
 	}
 }
 
-// TestScannerRun_reports_a_shutdown_that_arrives_during_reconciliation pins the one
-// place Scanner.Run turns a reconciliation error into the scan's own outcome. The input
-// walk completed cleanly, so walkErr is nil and nothing else in Run can notice that the
-// scan stopped halfway through the OUTPUT tree: without the fold, Run returns nil, the
-// caller writes a clean end-of-scan record and main.healthyAfterScan leaves the health
-// marker set for a scan that was cancelled mid-reap under OUTPUT_LIFECYCLE=sync.
-// Serial: it swaps waitBeforeReap.
+// TestScannerRun_reports_a_shutdown_that_arrives_during_reconciliation pins that a
+// stop inside the confirmation window, after an input walk that completed cleanly,
+// is a stopped scan: Run returns no report and the stop, and nothing is deleted.
+// Serial: it swaps waitBeforeReap and slog.Default.
 func TestScannerRun_reports_a_shutdown_that_arrives_during_reconciliation(t *testing.T) {
 	certsRoot := t.TempDir()
 	outRoot := t.TempDir()
@@ -1640,14 +1581,8 @@ func TestScannerRun_reports_a_shutdown_that_arrives_during_reconciliation(t *tes
 		return ctx.Err()
 	})
 
-	res, err := scanner.Run(ctx)
-
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("Run(shutdown during reconciliation) error = %v, want context.Canceled: a scan that stopped partway through the output tree is not complete", err)
-	}
-	if res.Removed != 0 {
-		t.Errorf("Run(shutdown during reconciliation) Removed = %d, want 0", res.Removed)
-	}
+	logs := captureLogs(t)
+	requireStopped(t, logs)(scanner.Run(ctx))
 	if _, statErr := os.Stat(orphan); statErr != nil {
 		t.Errorf("os.Stat(%q) = %v, want the orphan left in place: nothing may be deleted once the process is stopping", orphan, statErr)
 	}
@@ -1724,7 +1659,7 @@ func TestScanWalk_streams_directories_larger_than_one_read_batch(t *testing.T) {
 		t.Fatalf("setup: os.OpenRoot: %v", err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	sw := &scanWalk{src: &source{root: root}, seen: make(map[string]struct{}), observations: newObservationLog(0)}
+	sw := &scanWalk{log: testLog, src: &source{root: root}, seen: make(map[string]struct{}), observations: newObservationLog(0)}
 
 	if walkErr := filesafe.WalkDirInRoot(t.Context(), root, func(rel string, d fs.DirEntry, err error) error {
 		return sw.visit(t.Context(), rel, d, err)
@@ -1768,7 +1703,7 @@ func TestScanWalk_charges_an_unreadable_directory_once(t *testing.T) {
 		t.Fatalf("setup: os.OpenRoot: %v", err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	sw := &scanWalk{src: &source{root: root}, seen: make(map[string]struct{}), observations: newObservationLog(0)}
+	sw := &scanWalk{log: testLog, src: &source{root: root}, seen: make(map[string]struct{}), observations: newObservationLog(0)}
 
 	if walkErr := filesafe.WalkDirInRoot(t.Context(), root, func(rel string, d fs.DirEntry, err error) error {
 		return sw.visit(t.Context(), rel, d, err)
@@ -1907,7 +1842,7 @@ func TestScannerRun_takes_the_injected_entry_budget(t *testing.T) {
 func TestObservationLog_is_bounded_across_path_churn(t *testing.T) {
 	log := newObservationLog(2)
 	for _, rel := range []string{"a.crt", "b.crt", "c.crt", "d.crt", "e.crt"} {
-		log.note(rel, pairFingerprint([]byte(rel), []byte("key")), nil)
+		log.note(testLog, rel, pairFingerprint([]byte(rel), []byte("key")), nil)
 	}
 
 	if got := len(log.seen); got > log.maxObservedPairs() {
@@ -1963,7 +1898,7 @@ func TestObservationLog_counts_only_evidence_it_actually_held(t *testing.T) {
 	log := newObservationLog(1)
 	log.seen["a.crt"] = pairFingerprint([]byte("a"), []byte("k"))
 	// b.crt reserves the last slot, so a.crt — signature-only — is the victim.
-	log.note("b.crt", pairFingerprint([]byte("b"), []byte("k")), nil)
+	log.note(testLog, "b.crt", pairFingerprint([]byte("b"), []byte("k")), nil)
 
 	if _, held := log.seen["a.crt"]; held {
 		t.Fatal("setup did not evict the signature-only entry; the rest of this test proves nothing")
@@ -2086,10 +2021,10 @@ func TestObservationLog_signature_eviction_spares_the_wholeness_the_active_scan_
 	log.beginScan()
 	t.Cleanup(log.endScan)
 
-	log.note("active.crt", pairFingerprint([]byte("cert"), []byte("key")), nil)
+	log.note(testLog, "active.crt", pairFingerprint([]byte("cert"), []byte("key")), nil)
 	// The signature half is at its ceiling now, so reserving room for a second pair hunts a
 	// victim in `seen` -- where the only candidate is the pair this walk read whole.
-	log.note("fresh.crt", pairFingerprint([]byte("fresh"), []byte("key")), nil)
+	log.note(testLog, "fresh.crt", pairFingerprint([]byte("fresh"), []byte("key")), nil)
 
 	if !log.completedPair("active.crt") {
 		t.Error("the signature eviction spent the wholeness of a pair this walk read whole:" +
@@ -2624,9 +2559,7 @@ func TestReapConfirmed_reports_refused_removals_once_per_scan_at_warn(t *testing
 // The fixture deletes candidate one and observes the cancellation at candidate two's
 // re-check guard. live: 2 is reapConfirmed's own Err() sequence with the wait stubbed:
 // one.pfx's top-of-loop guard, one.pfx's pre-unlink guard, then two.pfx's top-of-loop
-// guard, which is the one that fires. The shutdown record must also report removed=1;
-// every existing shutdown case asserts removed="0", so the deleted-something half of
-// that attribute was unpinned too.
+// guard, which is the one that fires.
 // Serial: it swaps the package's reap-wait var and slog's default.
 func TestReapConfirmed_audits_deletions_made_before_a_shutdown(t *testing.T) {
 	logs := captureLogs(t)
@@ -2668,11 +2601,6 @@ func TestReapConfirmed_audits_deletions_made_before_a_shutdown(t *testing.T) {
 	if !logs.HasAttr(reapAuditMsg, "count", "1") {
 		got, _ := logs.AttrValue(reapAuditMsg, "count")
 		t.Errorf("the audit record count = %q, want %q", got, "1")
-	}
-	const msg = "orphan removal interrupted by shutdown during the confirming re-check"
-	if got, ok := logs.AttrValueExact(msg, "removed"); !ok || got != "1" {
-		t.Errorf("the shutdown record logged removed=%q, want \"1\": a deletion that happened must be"+
-			" counted, not only audited", got)
 	}
 }
 
@@ -2788,13 +2716,10 @@ func TestLoneKeyRemediation_promises_a_reap_only_where_one_can_follow(t *testing
 	}
 }
 
-// TestScannerRun_stays_quiet_when_the_shutdown_arrives_during_the_input_walk pins how
-// the reap gate learns that an incomplete enumeration was a SHUTDOWN rather than a
-// broken /input tree. The sibling above cancels during reconciliation, where the walk
-// finished cleanly, and walk_log_policy_test's case hands the gate that fact ready-made;
-// neither exercises the derivation, so a scan stopping at SIGTERM could start emitting
-// the operator-actionable orphan-removal-disabled WARN on every container stop, with a
-// remediation pointing at a mount that is fine. Serial: it swaps slog.Default.
+// TestScannerRun_stays_quiet_when_the_shutdown_arrives_during_the_input_walk pins that a
+// scan the stop ends during its input walk publishes nothing, so a container stop
+// never raises the orphan-removal-disabled WARN that an incomplete walk logs.
+// Serial: it swaps slog.Default.
 func TestScannerRun_stays_quiet_when_the_shutdown_arrives_during_the_input_walk(t *testing.T) {
 	certsRoot := t.TempDir()
 	outRoot := t.TempDir()
@@ -2811,18 +2736,7 @@ func TestScannerRun_stays_quiet_when_the_shutdown_arrives_during_the_input_walk(
 	cancel()
 	logs := captureLogs(t)
 
-	if _, err := scanner.Run(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Run(a context already cancelled) error = %v, want context.Canceled", err)
-	}
-
-	if got := logs.CountLevel(slog.LevelWarn, ""); got != 0 {
-		t.Errorf("Run(shutdown during the input walk) logged %d WARN record(s) (%q), want 0: a container stop is not an operator-actionable incomplete enumeration",
-			got, logs.Messages())
-	}
-	const dbg = "skipping orphan reconciliation; scan cancelled during shutdown"
-	if got := logs.CountLevel(slog.LevelDebug, dbg); got != 1 {
-		t.Errorf("Run(shutdown during the input walk) logged %q, want %q once at Debug", logs.Messages(), dbg)
-	}
+	requireStopped(t, logs)(scanner.Run(ctx))
 }
 
 // TestStoreInspect_reads_a_prior_at_the_readable_bound pins the accepting side of the

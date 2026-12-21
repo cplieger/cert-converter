@@ -72,11 +72,14 @@ func TestStoreLogSweepOutcome_operator_signals(t *testing.T) {
 			wantAttrKey:  "error",
 		},
 		{
-			name:        "a shutdown abort stays at debug",
-			walkErr:     context.Canceled,
-			wantLevel:   slog.LevelDebug,
-			wantMsg:     "stale temp cleanup cancelled during shutdown",
-			wantAttrKey: "error",
+			// Under a live scan a cancellation-shaped walk error is a failed sweep;
+			// a stopped scan publishes none of this (Run).
+			name:         "a cancellation-shaped walk error under a live scan warns",
+			walkErr:      context.Canceled,
+			wantLevel:    slog.LevelWarn,
+			wantMsg:      "stale temp cleanup failed",
+			wantDegraded: true,
+			wantAttrKey:  "error",
 		},
 	}
 
