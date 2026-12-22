@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"strings"
-	"unicode"
 
 	"github.com/cplieger/cert-converter/internal/convert"
 	"github.com/cplieger/go/envx/v3"
@@ -36,16 +35,11 @@ var errUnencodablePassword = errors.New("the configured PFX password cannot be e
 // protects the private key inside every generated PFX file.
 type passwordStatus string
 
-// The PFX password classifications of classifyPassword. A resolved password is
-// only ever empty or configured: the opt-out turns a blank one into the empty
-// password.
+// The PFX password classifications. envx refuses a blank value, so a resolved
+// password is empty (unset, or blank under the opt-out) or configured.
 const (
 	// passwordEmpty means the password is empty.
 	passwordEmpty passwordStatus = "empty"
-	// passwordInvisibleOnly means the password consists only of whitespace and
-	// default-ignorable code points (isInvisibleRune), such as a Hangul filler;
-	// envx's own blank check lets some of them through.
-	passwordInvisibleOnly passwordStatus = "invisible-only"
 	// passwordConfigured means a real password was supplied.
 	passwordConfigured passwordStatus = "configured"
 )
@@ -61,52 +55,36 @@ type resolvedPassword struct {
 	Blank    bool
 }
 
-// resolvePassword resolves the PFX password from the two channels, classifies it once, and
-// applies both startup refusals.
+// resolvePassword resolves the PFX password from the two channels and applies
+// both startup refusals. envx refuses a blank value on either channel as
+// ErrBlankSecret, so PFX_ALLOW_EMPTY_PASSWORD governs an unset password and a
+// blank one alike.
 func resolvePassword() (resolvedPassword, error) {
-	var blankSecret error
 	secret, source, secretErr := envx.SecretWithSource(pfxPasswordKey)
-	password := secret.Reveal()
-	channel := passwordChannel(source)
-	if secretErr != nil {
-		var missing *envx.MissingError
-		switch {
-		case errors.As(secretErr, &missing):
-			password = ""
-		case errors.Is(secretErr, envx.ErrBlankSecret):
-			password, blankSecret = "", secretErr
-		default:
-			return resolvedPassword{}, secretErr
-		}
+	var missing *envx.MissingError
+	blank := errors.Is(secretErr, envx.ErrBlankSecret)
+	if secretErr != nil && !blank && !errors.As(secretErr, &missing) {
+		return resolvedPassword{}, secretErr
 	}
-	status := classifyPassword(password)
-	// A value envx refused as blank and an invisible-only one envx returned are
-	// both blank, on either channel: PFX_ALLOW_EMPTY_PASSWORD lets either through
-	// as the empty password, so the opt-out means one thing whichever check found
-	// the value blank.
-	blank := blankSecret != nil || status == passwordInvisibleOnly
+	password := secret.Reveal()
+	status := passwordConfigured
+	if password == "" {
+		status = passwordEmpty
+	}
 	allowEmpty, allowEmptyRecognized := allowEmptyPassword(os.Getenv("PFX_ALLOW_EMPTY_PASSWORD"))
 	warnUnrecognizedAllowEmptyPassword(allowEmptyRecognized)
-	if status != passwordConfigured && !allowEmpty {
+	if status == passwordEmpty && !allowEmpty {
 		remedy := emptyOutputEnvRemedy
 		if source == envx.SecretSourceFile {
 			remedy = emptyOutputFileRemedy
 		}
-		switch {
-		case blankSecret != nil:
-			return resolvedPassword{}, fmt.Errorf("%w: %w. %s", errEmptyPassword, blankSecret, remedy)
-		case source == envx.SecretSourceFile:
-			// An invisible-only value envx took is blank only after
-			// classification, so envx carries no error naming the channel here.
-			return resolvedPassword{}, fmt.Errorf("%w. The value was supplied via %s. %s", errEmptyPassword, channel, remedy)
+		if blank {
+			return resolvedPassword{}, fmt.Errorf("%w: %w. %s", errEmptyPassword, secretErr, remedy)
 		}
 		return resolvedPassword{}, fmt.Errorf("%w. %s", errEmptyPassword, remedy)
 	}
-	if blank {
-		password, status = "", passwordEmpty
-	}
 	if err := checkPasswordEncodable(password); err != nil {
-		return resolvedPassword{}, fmt.Errorf("%w. The value was supplied via %s", err, channel)
+		return resolvedPassword{}, fmt.Errorf("%w. The value was supplied via %s", err, passwordChannel(source))
 	}
 	logPasswordDelivery(source, password, blank)
 	return resolvedPassword{
@@ -127,28 +105,6 @@ func secretFilePath(key envx.Key, source envx.SecretSource) string {
 	}
 	path, _, _ := envx.SecretFilePath(key)
 	return path
-}
-
-// classifyPassword classifies a value envx returned, after envx refused its own
-// blank set as ErrBlankSecret. The empty-password guards, the weak-password WARN
-// and the startup status line all read this one answer.
-func classifyPassword(password string) passwordStatus {
-	switch {
-	case password == "":
-		return passwordEmpty
-	case isInvisibleOnly(password):
-		return passwordInvisibleOnly
-	default:
-		return passwordConfigured
-	}
-}
-
-// isInvisibleOnly reports whether every rune of a non-empty password is
-// whitespace or a default-ignorable code point (isInvisibleRune).
-func isInvisibleOnly(password string) bool {
-	return !strings.ContainsFunc(password, func(r rune) bool {
-		return !unicode.IsSpace(r) && !isInvisibleRune(r)
-	})
 }
 
 // allowEmptyPassword reports whether PFX_ALLOW_EMPTY_PASSWORD opts out of the
@@ -237,21 +193,4 @@ func logPasswordDelivery(source envx.SecretSource, password string, blank bool) 
 			"source", passwordChannel(source),
 			"remediation", "remove the surrounding whitespace, or keep it deliberately and reproduce it exactly wherever the .pfx is opened (stray quotes in an env file, or an editor padding the mounted secret, are the usual causes)")
 	}
-}
-
-// isInvisibleRune reports whether r is a Default_Ignorable_Code_Point, built as
-// DerivedCoreProperties.txt (Unicode 17.0.0) builds it: Other_Default_Ignorable_Code_Point,
-// Cf and Variation_Selector, less White_Space, Prepended_Concatenation_Mark, the
-// interlinear annotation controls U+FFF9..U+FFFB and the Egyptian hieroglyph
-// format controls U+13430..U+13440. Whether PKCS#12 can encode a password is a
-// separate check (checkPasswordEncodable).
-func isInvisibleRune(r rune) bool {
-	switch {
-	case unicode.Is(unicode.White_Space, r), unicode.Is(unicode.Prepended_Concatenation_Mark, r),
-		r >= 0xFFF9 && r <= 0xFFFB, r >= 0x13430 && r <= 0x13440:
-		return false
-	}
-	return unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) ||
-		unicode.Is(unicode.Cf, r) ||
-		unicode.Is(unicode.Variation_Selector, r)
 }

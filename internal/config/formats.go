@@ -120,38 +120,26 @@ type resolvedInputPassword struct {
 // remains available. A configured password must be non-blank: go-pkcs12 verifies
 // the bundle MAC before parsing certificates and keys, so that secret is the
 // trust boundary around parser work the dependency cannot preflight itself.
+// envx refuses a blank value before the encodability check runs, so a value of
+// supplementary invisible code points is answered with a real password as its
+// remedy, not a re-encoding.
 func resolveInputPassword() (resolvedInputPassword, error) {
 	secret, source, secretErr := envx.SecretWithSource(inputPFXPasswordKey)
 	password := secret.Reveal()
-	configured := source != envx.SecretSourceNone
-	var blankSecret error
 	if secretErr != nil {
 		var missing *envx.MissingError
 		switch {
 		case errors.As(secretErr, &missing):
-			password = ""
+			return resolvedInputPassword{}, nil
 		case errors.Is(secretErr, envx.ErrBlankSecret):
-			password, blankSecret = "", secretErr
+			remedy := emptyInputEnvRemedy
+			if source == envx.SecretSourceFile {
+				remedy = emptyInputFileRemedy
+			}
+			return resolvedInputPassword{}, fmt.Errorf("%w: %w. %s", errEmptyInputPassword, secretErr, remedy)
 		default:
 			return resolvedInputPassword{}, secretErr
 		}
-	}
-	status := classifyPassword(password)
-	// The blank refusal comes before the encodability check, as in
-	// resolvePassword: a value of supplementary invisible code points is blank,
-	// and its remedy is a real password, not a re-encoding.
-	if status != passwordConfigured {
-		if !configured {
-			return resolvedInputPassword{}, nil
-		}
-		remedy := emptyInputEnvRemedy
-		if source == envx.SecretSourceFile {
-			remedy = emptyInputFileRemedy
-		}
-		if blankSecret != nil {
-			return resolvedInputPassword{}, fmt.Errorf("%w: %w. %s", errEmptyInputPassword, blankSecret, remedy)
-		}
-		return resolvedInputPassword{}, fmt.Errorf("%w. %s", errEmptyInputPassword, remedy)
 	}
 	if encErr := checkPasswordEncodable(password); encErr != nil {
 		return resolvedInputPassword{}, fmt.Errorf("%w. The value was supplied via %s", encErr, inputPasswordChannel(source))
