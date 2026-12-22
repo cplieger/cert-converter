@@ -722,58 +722,6 @@ func TestLoad_empty_password_optout_requires_literal_true(t *testing.T) {
 	}
 }
 
-// TestClassifyPassword pins the blank-password predicate directly in
-// its owning package, covering every classification without going through
-// Load's guards (TestLoad_derives_status_and_warnings_from_one_classification
-// covers how Load reports each class end to end). No t.Parallel: every test in this file mutates
-// process state (env / slog default) and the file is deliberately serial.
-func TestClassifyPassword(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		password string
-		want     passwordStatus
-	}{
-		{"empty is empty", "", passwordEmpty},
-		// The invisible-only class: no rune of the value can be seen or retyped.
-		// envx refuses whitespace, format characters and variation selectors
-		// alone as ErrBlankSecret before classification, so in Load this class
-		// is what envx lets through: other default-ignorable code points such as
-		// a Hangul filler. The predicate still covers every invisible rune, so it
-		// stays the one home of blankness whatever envx refuses first.
-		{"single space is invisible-only", " ", passwordInvisibleOnly},
-		{"tab newline and space are invisible-only", "\t\n ", passwordInvisibleOnly},
-		// unicode.IsSpace covers U+00A0, so a non-breaking space pasted from a
-		// document is no real password.
-		{"non-breaking space is invisible-only", "\u00a0", passwordInvisibleOnly},
-		{"a Hangul filler alone is invisible-only", "\u3164", passwordInvisibleOnly},
-		{"a Hangul filler beside whitespace is invisible-only", " \u3164\t", passwordInvisibleOnly},
-		{"real value is configured", "s3cret", passwordConfigured},
-		{"padded real value is configured", "  s3cret  ", passwordConfigured},
-		{"single printable char is configured", "x", passwordConfigured},
-		// TrimSpace does not trim NUL, so a binary secret is a real password.
-		{"NUL byte is configured", "\x00", passwordConfigured},
-		{"a byte-order mark alone is invisible-only", "\ufeff", passwordInvisibleOnly},
-		{"a zero-width space alone is invisible-only", "\u200b", passwordInvisibleOnly},
-		{"a soft hyphen alone is invisible-only", "\u00ad", passwordInvisibleOnly},
-		{"several format runes are invisible-only", "\ufeff\u200b\u00ad", passwordInvisibleOnly},
-		{"a byte-order mark beside whitespace is invisible-only", "\ufeff \t\n", passwordInvisibleOnly},
-		// One visible rune is a real password: the class is about a value with
-		// nothing an operator can read, not about carrying an invisible rune.
-		{"a byte-order mark beside a real value is configured", "\ufeffhunter2", passwordConfigured},
-		{"an interior zero-width space is configured", "pw\u200bsecret", passwordConfigured},
-		// Invalid UTF-8 decodes as U+FFFD, which is neither space nor Cf, so a
-		// binary secret stays a configured password (checkPasswordEncodable owns
-		// refusing it).
-		{"the replacement rune is configured", "\ufffd", passwordConfigured},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := classifyPassword(tc.password); got != tc.want {
-				t.Errorf("classifyPassword(%q) = %q, want %q", tc.password, got, tc.want)
-			}
-		})
-	}
-}
-
 // TestLoad_password_status_agrees_with_its_warning pins the startup
 // password-status decision where it now lives: the Config.PasswordStatus main
 // reports and the WARN branch must agree, and a real password must produce no
@@ -1394,11 +1342,10 @@ const (
 )
 
 // TestLoad_empty_password_remedy_names_the_channel_that_supplied_it pins that
-// each refused output value is answered with the whole fix for its own channel,
-// from both checks: an unset password, an empty or whitespace value envx refuses
-// on either channel, and a Hangul filler only the app finds blank. A blank file
-// is never answered with "Set PFX_PASSWORD": the file wins, so that advice
-// changes nothing.
+// each refused output value is answered with the whole fix for its own channel:
+// an unset password, and a value envx refuses as blank on either channel (empty,
+// whitespace, a Hangul filler). A blank file is never answered with "Set
+// PFX_PASSWORD": the file wins, so that advice changes nothing.
 func TestLoad_empty_password_remedy_names_the_channel_that_supplied_it(t *testing.T) {
 	for _, tc := range []struct {
 		name, env, file, content, remedy string
@@ -1408,7 +1355,7 @@ func TestLoad_empty_password_remedy_names_the_channel_that_supplied_it(t *testin
 		{"empty env", "", absent, "", wantOutputEnvRemedy, true},
 		{"whitespace env", " \t", absent, "", wantOutputEnvRemedy, true},
 		{"whitespace file", absent, "pfx", "  \n", wantOutputFileRemedy, true},
-		{"Hangul filler file", absent, "pfx", "\u3164", wantOutputFileRemedy, false},
+		{"Hangul filler file", absent, "pfx", "\u3164", wantOutputFileRemedy, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setUnlessAbsent(t, "PFX_PASSWORD", tc.env)
@@ -1891,33 +1838,27 @@ func TestFallbackInterval_agrees_with_the_interval_Load_reports(t *testing.T) {
 	}
 }
 
-// TestLoad_refuses_an_invisible_only_password_on_both_channels pins the guard half
-// of the single password classification on both channels: a value nobody can see is
-// BLANK, so the PFX_ALLOW_EMPTY_PASSWORD opt-out governs it, and under the opt-out
-// it is the empty password whichever check found it blank.
-//
-// Two checks find it. envx refuses a value of only whitespace, format characters (a
-// byte-order mark an editor added, a zero-width space, a soft hyphen) and variation
-// selectors as ErrBlankSecret, on either channel. Other default-ignorable code
-// points, such as a Hangul filler or the reserved U+E01F0, reach the app, whose
-// classification finds them blank. A supplementary one is also unencodable by
-// PKCS#12, but the blank refusal comes first, because its remedy, the opt-out,
-// resolves it. Serial: it mutates env and slog.Default.
+// TestLoad_refuses_an_invisible_only_password_on_both_channels pins the guard on
+// both channels: a value nobody can see is BLANK, so the PFX_ALLOW_EMPTY_PASSWORD
+// opt-out governs it, and under the opt-out it is the empty password. envx's one
+// rule finds it: only White_Space or Default_Ignorable_Code_Point characters, such
+// as a byte-order mark an editor added, a zero-width space or a Hangul filler. A
+// supplementary one is also unencodable by PKCS#12, but the blank refusal comes
+// first, because its remedy, the opt-out, resolves it. Serial: it mutates env and
+// slog.Default.
 func TestLoad_refuses_an_invisible_only_password_on_both_channels(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		password string
-		// envxBlank: envx refuses the value as ErrBlankSecret.
-		envxBlank bool
 	}{
-		{"a byte-order mark", "\ufeff", true},
-		{"a zero-width space", "\u200b", true},
-		{"a soft hyphen", "\u00ad", true},
-		{"a byte-order mark beside whitespace", "\ufeff \t", true},
-		{"a supplementary variation selector", "\U000E0100", true},
-		{"a Hangul filler", "\u3164", false},
-		{"a Hangul filler beside whitespace", "\u3164 \t", false},
-		{"a supplementary default-ignorable code point", "\U000E01F0", false},
+		{"a byte-order mark", "\ufeff"},
+		{"a zero-width space", "\u200b"},
+		{"a soft hyphen", "\u00ad"},
+		{"a byte-order mark beside whitespace", "\ufeff \t"},
+		{"a supplementary variation selector", "\U000E0100"},
+		{"a Hangul filler", "\u3164"},
+		{"a Hangul filler beside whitespace", "\u3164 \t"},
+		{"a supplementary default-ignorable code point", "\U000E01F0"},
 	} {
 		for _, ch := range []struct {
 			channel  string
@@ -1942,8 +1883,8 @@ func TestLoad_refuses_an_invisible_only_password_on_both_channels(t *testing.T) 
 						t.Fatalf("Load(%s=%q) = %v, want errEmptyPassword: an invisible-only password is blank, so the opt-out must govern it",
 							ch.channel, tc.password, err)
 					}
-					if got := errors.Is(err, envx.ErrBlankSecret); got != tc.envxBlank {
-						t.Errorf("Load(%s=%q) errors.Is(..., envx.ErrBlankSecret) = %v, want %v", ch.channel, tc.password, got, tc.envxBlank)
+					if !errors.Is(err, envx.ErrBlankSecret) {
+						t.Errorf("Load(%s=%q) = %v, want it to carry envx.ErrBlankSecret: envx's rule is the one blank check", ch.channel, tc.password, err)
 					}
 					return
 				}
@@ -1959,8 +1900,6 @@ func TestLoad_refuses_an_invisible_only_password_on_both_channels(t *testing.T) 
 					t.Errorf("Load(%s=%q, opt-out) logged %d WARN records matching %q, want exactly 1 (logs %v)",
 						ch.channel, tc.password, n, blankWarn, logs.Messages())
 				}
-				// "PFX password configured" is the INFO that once reported a
-				// mounted secret holding only a BOM as a configured secret.
 				if logs.Contains("PFX password configured") {
 					t.Errorf("Load(%s=%q, opt-out) logged the configured-secret INFO for a blank value (logs %v)",
 						ch.channel, tc.password, logs.Messages())
@@ -1971,59 +1910,28 @@ func TestLoad_refuses_an_invisible_only_password_on_both_channels(t *testing.T) 
 }
 
 // TestLoad_keeps_a_password_with_a_visible_format_character pins the visible edge
-// of the blank class: U+0600 is a Prepended_Concatenation_Mark, which the class
-// subtracts, so a value holding it beside a Hangul filler is a real password on
-// both channels, with or without the opt-out. Serial: it mutates env.
+// of the blank class: U+0600 is a Prepended_Concatenation_Mark, which
+// Default_Ignorable_Code_Point leaves out, so a value of it alone, or beside a
+// Hangul filler, is a real password on both channels, with or without the
+// opt-out. Serial: it mutates env.
 func TestLoad_keeps_a_password_with_a_visible_format_character(t *testing.T) {
-	const password = "\u0600\u3164"
-	for _, channel := range []string{"PFX_PASSWORD", "PFX_PASSWORD_FILE"} {
-		for _, optout := range []string{"", "true"} {
-			t.Run(channel+" opt-out "+strconv.Quote(optout), func(t *testing.T) {
-				setPasswordChannel(t, channel, password)
-				t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", optout)
+	for _, password := range []string{"\u0600", "\u0600\u3164"} {
+		for _, channel := range []string{"PFX_PASSWORD", "PFX_PASSWORD_FILE"} {
+			for _, optout := range []string{"", "true"} {
+				t.Run(strconv.QuoteToASCII(password)+" "+channel+" opt-out "+strconv.Quote(optout), func(t *testing.T) {
+					setPasswordChannel(t, channel, password)
+					t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", optout)
 
-				cfg, err := Load()
-				if err != nil {
-					t.Fatalf("Load(%s=%q) = %v, want nil", channel, password, err)
-				}
-				if cfg.Password.Reveal() != password || cfg.PasswordStatus != passwordConfigured {
-					t.Errorf("Load(%s=%q) password %q, status %q; want the value kept as configured",
-						channel, password, cfg.Password.Reveal(), cfg.PasswordStatus)
-				}
-			})
-		}
-	}
-}
-
-// TestIsInvisibleRune_follows_Default_Ignorable_Code_Point pins each set the
-// derivation adds, and each subtraction that changes the result at both ends
-// of its range, read from Unicode 17.0.0's DerivedCoreProperties.txt. The
-// White_Space subtraction changes nothing on these tables, since no White_Space
-// code point is in an added set, so the space row only guards it.
-func TestIsInvisibleRune_follows_Default_Ignorable_Code_Point(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		r    rune
-		want bool
-	}{
-		{"Cf soft hyphen", '\u00ad', true},
-		{"Cf byte-order mark", '\ufeff', true},
-		{"Cf Mongolian vowel separator", '\u180e', true},
-		{"variation selector", '\ufe0f', true},
-		{"Hangul filler", '\u3164', true},
-		{"reserved default-ignorable", '\U000E01F0', true},
-		{"prepended concatenation mark", '\u0600', false},
-		{"supplementary prepended concatenation mark", '\U000110BD', false},
-		{"interlinear annotation anchor", '\ufff9', false},
-		{"interlinear annotation terminator", '\ufffb', false},
-		{"Egyptian hieroglyph format control", '\U00013430', false},
-		{"last Cf point of the subtracted Egyptian range", '\U0001343F', false},
-		{"Mn mirroring mark at the end of the subtracted Egyptian range", '\U00013440', false},
-		{"space", ' ', false},
-		{"letter", 'a', false},
-	} {
-		if got := isInvisibleRune(tc.r); got != tc.want {
-			t.Errorf("isInvisibleRune(%U, %s) = %v, want %v", tc.r, tc.name, got, tc.want)
+					cfg, err := Load()
+					if err != nil {
+						t.Fatalf("Load(%s=%q) = %v, want nil", channel, password, err)
+					}
+					if cfg.Password.Reveal() != password || cfg.PasswordStatus != passwordConfigured {
+						t.Errorf("Load(%s=%q) password %q, status %q; want the value kept as configured",
+							channel, password, cfg.Password.Reveal(), cfg.PasswordStatus)
+					}
+				})
+			}
 		}
 	}
 }
@@ -2037,9 +1945,8 @@ const paddedPasswordWarn = "the PFX password has leading or trailing whitespace"
 
 // setPasswordChannel configures the PFX password through exactly one delivery
 // channel, so a test can assert that both channels reach the same decision without
-// each case re-deriving the isolation. The file channel writes the value verbatim
-// (no trailing newline), because envx removes at most one trailing line ending from a
-// secret file and that removal would change the classification under test.
+// each case re-deriving the isolation. The file channel writes the supplied bytes
+// verbatim, adding no line ending, so a test reads exactly the value it names.
 func setPasswordChannel(t *testing.T, channel, password string) {
 	t.Helper()
 	switch channel {
@@ -2059,17 +1966,14 @@ func setPasswordChannel(t *testing.T, channel, password string) {
 	}
 }
 
-// TestLoad_derives_status_and_warnings_from_one_classification pins the whole point
-// of the single classification: for every class, on both delivery channels, the
-// status Config reports and the WARN set Load emits describe the SAME answer. A
-// guard, a warning or a status that drifted from the other two is exactly the defect
-// this shape closes, and each of the three is observable here.
-//
-// The absent-message assertions are what make it a derivation test rather than three
-// unrelated checks: a blank password must not also produce the generic empty record,
-// an unset one must not produce a blank record, and a configured one must produce
-// none. Serial: it mutates env and slog.Default.
-func TestLoad_derives_status_and_warnings_from_one_classification(t *testing.T) {
+// TestLoad_opt_out_status_and_warnings_describe_each_password pins, under the
+// PFX_ALLOW_EMPTY_PASSWORD opt-out and on both delivery channels, that the status
+// Config reports and the WARN set Load emits describe the same password. The absent
+// records matter as much as the present ones: a blank password must not also produce
+// the generic empty record, an unset one must not produce a blank record, and a
+// configured one must produce none. The guard without the opt-out is pinned by the
+// refusal tests. Serial: it mutates env and slog.Default.
+func TestLoad_opt_out_status_and_warnings_describe_each_password(t *testing.T) {
 	const (
 		emptyWarn     = "PFX_PASSWORD is empty"
 		blankEnvWarn  = "PFX_PASSWORD is blank"
@@ -2087,16 +1991,15 @@ func TestLoad_derives_status_and_warnings_from_one_classification(t *testing.T) 
 		wantWarns  []string
 	}{
 		{"unset", "", "", passwordEmpty, []string{emptyWarn}},
-		// envx refuses a set value with no visible character (empty, whitespace,
-		// format characters, variation selectors) on either channel as
-		// ErrBlankSecret, so it arrives as the empty password: the channel's
-		// blank record reports it and the generic empty-password line is
-		// suppressed.
+		// envx refuses a set value made only of White_Space or
+		// Default_Ignorable_Code_Point characters (empty, whitespace, a byte-order
+		// mark, a zero-width space) on either channel, so it arrives as the empty
+		// password: the channel's blank record reports it and the generic
+		// empty-password line is suppressed.
 		{"env empty", "PFX_PASSWORD", "", passwordEmpty, []string{blankEnvWarn}},
 		{"env whitespace-only", "PFX_PASSWORD", " \t", passwordEmpty, []string{blankEnvWarn}},
 		{"env format-only", "PFX_PASSWORD", "\ufeff", passwordEmpty, []string{blankEnvWarn}},
-		// A Hangul filler is default-ignorable but no format character, so envx
-		// returns it and the app's own classification finds it blank.
+		// A Hangul filler is default-ignorable, so envx refuses it too.
 		{"env invisible-only", "PFX_PASSWORD", "\u3164", passwordEmpty, []string{blankEnvWarn}},
 		{"env configured", "PFX_PASSWORD", "hunter2", passwordConfigured, nil},
 		{"file empty", "PFX_PASSWORD_FILE", "", passwordEmpty, []string{blankFileWarn}},

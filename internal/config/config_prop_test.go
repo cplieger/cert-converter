@@ -1,13 +1,18 @@
 package config
 
 import (
+	"errors"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/cplieger/cert-converter/internal/scanbudget"
+	"github.com/cplieger/go/envx/v3"
 	"pgregory.net/rapid"
 )
 
@@ -118,55 +123,57 @@ func TestParseFallbackInterval_clamps_every_value_above_the_ceiling(t *testing.T
 	})
 }
 
-// TestClassifyPassword_blankness_matches_the_visible_content pins the single
-// password classification over arbitrary values built from the runes that decide
-// it: a password is passwordConfigured exactly when it carries at least one rune
-// outside the blank class (whitespace or isInvisibleRune), and every other value
-// is one of the two blank classes, empty or invisible-only.
-//
-// This is the property the guard, the WARN and the startup status all read, so a
-// widened or narrowed predicate would have to break it here rather than in one
-// consumer at a time. The rune pools are drawn explicitly because arbitrary text
-// almost never produces a value made ONLY of invisible runes. The pools are
-// named for that class, not for rendering: NUL and U+FFFD are outside it, and
-// U+0600, a prepended concatenation mark, is subtracted from it.
-func TestClassifyPassword_blankness_matches_the_visible_content(t *testing.T) {
+// TestLoad_password_blankness_matches_the_visible_content pins the one blank
+// rule at the app's boundary: a PFX_PASSWORD_FILE value with no rune outside
+// White_Space and Default_Ignorable_Code_Point is refused as blank by envx, one
+// holding NUL or a rune outside the BMP is refused as unencodable, and any other
+// value is the configured password, minus at most one trailing line ending. The
+// pools are drawn explicitly because arbitrary text almost never yields a value
+// made only of blank runes; the file channel carries NUL, which an environment
+// variable cannot. Serial: it mutates env.
+func TestLoad_password_blankness_matches_the_visible_content(t *testing.T) {
 	blank := []rune{' ', '\t', '\n', '\r', '\u00a0', '\u3000', '\u2028', '\ufeff', '\u200b', '\u00ad', '\u2060', '\u3164', '\U000E01F0'}
-	outsideBlank := []rune{'a', 'Z', '9', '!', 'é', '日', '\x00', '\ufffd', '\u0600'}
+	outsideBlank := []rune{'a', 'Z', '9', '!', '\u00e9', '\u65e5', '\x00', '\ufffd', '\u0600'}
+	path := filepath.Join(t.TempDir(), "pfx-password")
+	unsetEnv(t, "PFX_PASSWORD")
+	t.Setenv("PFX_PASSWORD_FILE", path)
+	t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "")
+	check := func(fatalf func(string, ...any), content string) {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			fatalf("setup: write the password file: %v", err)
+		}
+		hasOutside := strings.ContainsFunc(content, func(r rune) bool { return !slices.Contains(blank, r) })
+		cfg, err := Load()
+		switch {
+		case !hasOutside:
+			if !errors.Is(err, errEmptyPassword) || !errors.Is(err, envx.ErrBlankSecret) {
+				fatalf("Load(PFX_PASSWORD_FILE=%q) = %v, want errEmptyPassword carrying envx.ErrBlankSecret: no rune is outside the blank class", content, err)
+			}
+		case strings.ContainsFunc(content, func(r rune) bool { return r == 0 || r > 0xFFFF }):
+			if !errors.Is(err, errUnencodablePassword) {
+				fatalf("Load(PFX_PASSWORD_FILE=%q) = %v, want errUnencodablePassword: PKCS#12 carries neither NUL nor a rune outside the BMP", content, err)
+			}
+		default:
+			want := content
+			if w, ok := strings.CutSuffix(want, "\n"); ok {
+				want = strings.TrimSuffix(w, "\r")
+			}
+			if err != nil || cfg.Password.Reveal() != want || cfg.PasswordStatus != passwordConfigured {
+				fatalf("Load(PFX_PASSWORD_FILE=%q) = %v, password %q, status %q; want %q kept as configured",
+					content, err, cfg.Password.Reveal(), cfg.PasswordStatus, want)
+			}
+		}
+	}
+	// Exactly one trailing line ending goes: LF, or CRLF as one.
+	for _, content := range []string{"pw\n", "pw\r\n", "pw\n\n", "pw\r\n\r\n", "pw\r"} {
+		check(t.Fatalf, content)
+	}
 	rapid.Check(t, func(t *rapid.T) {
 		runes := rapid.SliceOf(rapid.OneOf(
 			rapid.SampledFrom(blank),
 			rapid.SampledFrom(outsideBlank),
 		)).Draw(t, "runes")
-		password := string(runes)
-		hasOutside := false
-		for _, r := range runes {
-			if slices.Contains(outsideBlank, r) {
-				hasOutside = true
-				break
-			}
-		}
-
-		status := classifyPassword(password)
-		if hasOutside != (status == passwordConfigured) {
-			t.Fatalf("classifyPassword(%q) = %q, but the value %s a rune outside the blank class: only such a rune makes a password configured",
-				password, status, map[bool]string{true: "carries", false: "carries no"}[hasOutside])
-		}
-		// Each blank class describes what the value actually is, so the WARN the
-		// operator reads matches the value they configured.
-		switch status {
-		case passwordEmpty:
-			if password != "" {
-				t.Errorf("classifyPassword(%q) = %q, want that class only for an empty value", password, status)
-			}
-		case passwordInvisibleOnly:
-			if password == "" {
-				t.Errorf("classifyPassword(%q) = %q, but the value is empty, which has its own class and WARN", password, status)
-			}
-		case passwordConfigured:
-		default:
-			t.Errorf("classifyPassword(%q) reported an unknown status %q", password, status)
-		}
+		check(t.Fatalf, string(runes))
 	})
 }
 

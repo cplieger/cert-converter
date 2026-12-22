@@ -242,8 +242,10 @@ func TestLoad_wiresInputBundlePassword(t *testing.T) {
 	}{
 		{name: "unset leaves bundle input disabled"},
 		{name: "environment value is verbatim", env: " input secret ", want: " input secret ", wantReady: true},
-		// U+0600 is a Prepended_Concatenation_Mark, which the blank class
-		// subtracts, so this is a password.
+		// U+0600 is a Prepended_Concatenation_Mark, which
+		// Default_Ignorable_Code_Point leaves out, so each of these is a password.
+		{name: "a visible format character alone is kept", env: "\u0600", want: "\u0600", wantReady: true},
+		{name: "a visible format character alone in the file is kept", fileBytes: []byte("\u0600"), want: "\u0600", wantReady: true},
 		{name: "a visible format character beside a Hangul filler is kept", env: "\u0600\u3164", want: "\u0600\u3164", wantReady: true},
 		{name: "file wins and loses one trailing newline", env: "ignored", fileBytes: []byte("from-file\n"), want: "from-file", wantReady: true},
 	} {
@@ -290,7 +292,7 @@ func TestLoad_refusesUnusableInputBundlePassword(t *testing.T) {
 		{name: "missing secret file", env: absent, file: filepath.Join(t.TempDir(), "absent"), cause: envx.ErrSecretFileUnreadable},
 		{name: "empty environment password", env: "", cause: errEmptyInputPassword, envxBlank: true},
 		{name: "blank environment password", env: " \t", cause: errEmptyInputPassword, envxBlank: true},
-		{name: "supplementary invisible-only environment password", env: "\U000E01F0", cause: errEmptyInputPassword},
+		{name: "supplementary invisible-only environment password", env: "\U000E01F0", cause: errEmptyInputPassword, envxBlank: true},
 		{name: "unencodable environment password", env: "supplementary \U0001F600", cause: errUnencodablePassword},
 	} {
 		for _, optout := range []string{absent, "true"} {
