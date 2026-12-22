@@ -142,7 +142,7 @@ func TestLoad_password_blankness_matches_the_visible_content(t *testing.T) {
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			fatalf("setup: write the password file: %v", err)
 		}
-		hasOutside := strings.ContainsFunc(content, func(r rune) bool { return slices.Contains(outsideBlank, r) })
+		hasOutside := strings.ContainsFunc(content, func(r rune) bool { return !slices.Contains(blank, r) })
 		cfg, err := Load()
 		switch {
 		case !hasOutside:
