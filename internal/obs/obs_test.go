@@ -437,6 +437,42 @@ func TestFreshReporterServesEveryDeclaredValueAtZero(t *testing.T) {
 	}
 }
 
+// TestReportMovesTheScanStates reports scans of each outcome in each mode on one
+// registry and requires, after each, 1 on its own outcome and mode and 0 on the
+// others, so a state that a later scan clears reads 0.
+func TestReportMovesTheScanStates(t *testing.T) {
+	capture.SwapDefault(t, slog.New(slog.DiscardHandler))
+	reg := measure.NewRegistry("cert_converter")
+	reporter := newReporter(reg, time.Hour)
+	steps := []struct {
+		outcome process.Outcome
+		polling bool
+	}{
+		{process.OutcomeComplete, false},
+		{process.OutcomeAborted, true},
+		{process.OutcomeBudgetStopped, false},
+		{process.OutcomeComplete, true},
+		{process.OutcomeAborted, false},
+		{process.OutcomeBudgetStopped, true},
+	}
+	for i, step := range steps {
+		reporter.Report(t.Context(), &Scan{Polling: step.polling, Result: process.ScanResult{Outcome: step.outcome}})
+		got := gathered(t, reg)
+		for _, name := range process.OutcomeNames() {
+			key := "cert_converter_last_scan_outcome{outcome=" + name + "}"
+			if want := float64(flag(name == step.outcome.String())); got[key] != want {
+				t.Errorf("step %d (%v, polling %v): %s = %v, want %v", i, step.outcome, step.polling, key, got[key], want)
+			}
+		}
+		for mode, want := range map[string]bool{modeWatch: !step.polling, modePoll: step.polling} {
+			key := "cert_converter_change_detection_mode{mode=" + mode + "}"
+			if got[key] != float64(flag(want)) {
+				t.Errorf("step %d (%v, polling %v): %s = %v, want %v", i, step.outcome, step.polling, key, got[key], flag(want))
+			}
+		}
+	}
+}
+
 // TestSetNextScan pins that the gauge serves the time it was given, in Unix
 // seconds.
 func TestSetNextScan(t *testing.T) {

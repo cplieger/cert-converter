@@ -124,8 +124,8 @@ type Reporter struct {
 	found     *measure.Gauge
 	unmatched *measure.Gauge
 	finished  *measure.Gauge
-	outcome   *measure.LabeledGauge
-	mode      *measure.LabeledGauge
+	outcome   *measure.StateSet
+	mode      *measure.StateSet
 	removed   *measure.Counter
 	deadline  *measure.Gauge
 	succeeded *measure.Gauge
@@ -138,18 +138,11 @@ var reportClock = time.Now
 
 const outcomeLabel = "outcome"
 
-var (
-	outcomes = []process.Outcome{process.OutcomeComplete, process.OutcomeAborted, process.OutcomeBudgetStopped}
-	modes    = []string{"watch", "poll"}
+// The change-detection modes, as the mode label spells them.
+const (
+	modeWatch = "watch"
+	modePoll  = "poll"
 )
-
-func scanOutcomeNames() []string {
-	names := make([]string, len(outcomes))
-	for i, o := range outcomes {
-		names[i] = o.String()
-	}
-	return names
-}
 
 // sourceOutcomes is the outcome label's list on last_scan_sources: the record
 // fields that set it.
@@ -175,18 +168,18 @@ func New(version string, lease time.Duration) (*measure.Registry, *Reporter) {
 // to Build, which the kit records at scrape time.
 func newRegistry(version string, lease time.Duration, readOf func(*Reporter) conditionRead) (*measure.Registry, *Reporter) {
 	reg := measure.NewRegistry("cert_converter")
-	buildInfo := measure.NewLabeledGauge("build_info",
-		"Always 1; the version label is the cert-converter release this process runs.", measure.UnitNone, []string{"version"})
+	buildInfo := measure.NewInfo("build_info",
+		"Always 1; the version label is the cert-converter release this process runs.", []string{"version"})
 	reg.MustRegister(buildInfo)
-	buildInfo.Set(1, version)
+	buildInfo.Set(version)
 	r := newReporter(reg, lease)
 	reg.MustRegister(conditionCollector(codes, readOf(r)))
 	return reg, r
 }
 
 // newReporter registers the scan metrics on reg, the condition family aside.
-// Each labeled gauge declares its label's values, so measure serves every one
-// at 0 from the first scrape.
+// The labeled gauges declare their label's values and the two scan state sets
+// their states, so measure serves each declared value at 0 before the first scan.
 func newReporter(reg *measure.Registry, lease time.Duration) *Reporter {
 	r := &Reporter{
 		lease: lease,
@@ -197,11 +190,10 @@ func newReporter(reg *measure.Registry, lease time.Duration) *Reporter {
 			"Certificate sources the last scan found under /input.", measure.UnitCount),
 		finished: measure.NewGauge("last_scan_timestamp_seconds",
 			"Unix time the last scan ended, 0 before the first one.", measure.UnitSeconds),
-		outcome: measure.NewLabeledGauge("last_scan_outcome",
-			"1 for how the last scan ended, 0 for the other outcomes.", measure.UnitNone, []string{outcomeLabel},
-			measure.WithValues(outcomeLabel, scanOutcomeNames()...)),
-		mode: measure.NewLabeledGauge("change_detection_mode",
-			"1 for the change-detection mode the last scan ran in, 0 for the other.", measure.UnitNone, []string{"mode"}, measure.WithValues("mode", modes...)),
+		outcome: measure.NewStateSet("last_scan_outcome",
+			"1 for how the last scan ended, 0 for the other outcomes.", []string{outcomeLabel}, process.OutcomeNames()),
+		mode: measure.NewStateSet("change_detection_mode",
+			"1 for the change-detection mode the last scan ran in, 0 for the other.", []string{"mode"}, []string{modeWatch, modePoll}),
 		unmatched: measure.NewGauge("last_scan_unmatched_outputs",
 			"Output files the last scan found with no matching source and left in place. 0 when the scan did not compare /output with /input.", measure.UnitCount),
 		removed: measure.NewCounter("removed_artifacts_total",
@@ -296,9 +288,10 @@ func (r *Reporter) set(scan *Scan, finished float64) {
 	r.found.Set(float64(scan.Result.Total))
 	r.unmatched.Set(float64(scan.Result.UnmatchedOutputs))
 	r.finished.Set(finished)
-	for _, o := range outcomes {
-		r.outcome.Set(float64(flag(scan.Result.Outcome == o)), o.String())
+	r.outcome.Set(scan.Result.Outcome.String())
+	mode := modeWatch
+	if scan.Polling {
+		mode = modePoll
 	}
-	r.mode.Set(float64(flag(scan.Polling)), "poll")
-	r.mode.Set(float64(flag(!scan.Polling)), "watch")
+	r.mode.Set(mode)
 }

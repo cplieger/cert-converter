@@ -106,19 +106,18 @@ const (
 	// OutcomeBudgetStopped is a scan that stopped at the /input entry budget and
 	// converted only what it enumerated before the stop.
 	OutcomeBudgetStopped
+	outcomeCount
 )
 
+// outcomeNames spells each Outcome as the last_scan_outcome outcome label and
+// the docs spell it.
+var outcomeNames = [outcomeCount]string{"complete", "aborted", "budget_stopped"}
+
 // String names the outcome as the metrics label and the docs spell it.
-func (o Outcome) String() string {
-	switch o {
-	case OutcomeAborted:
-		return "aborted"
-	case OutcomeBudgetStopped:
-		return "budget_stopped"
-	default:
-		return "complete"
-	}
-}
+func (o Outcome) String() string { return outcomeNames[o] }
+
+// OutcomeNames returns every outcome's name, in Outcome order, in a new slice.
+func OutcomeNames() []string { return slices.Clone(outcomeNames[:]) }
 
 // carryUnproven keeps what a scan that did not cover the whole tree cannot prove
 // gone. The per-source problem counts follow r.Sources, which must already hold
