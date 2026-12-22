@@ -126,11 +126,11 @@ func TestParseFallbackInterval_clamps_every_value_above_the_ceiling(t *testing.T
 // TestLoad_password_blankness_matches_the_visible_content pins the one blank
 // rule at the app's boundary: a PFX_PASSWORD_FILE value with no rune outside
 // White_Space and Default_Ignorable_Code_Point is refused as blank by envx, one
-// holding NUL is refused as unencodable, and any other value is the configured
-// password, minus at most one trailing line ending. The pools are drawn explicitly
-// because arbitrary text almost never yields a value made only of blank runes; the
-// file channel carries NUL, which an environment variable cannot. Serial: it
-// mutates env.
+// holding NUL or a rune outside the BMP is refused as unencodable, and any other
+// value is the configured password, minus at most one trailing line ending. The
+// pools are drawn explicitly because arbitrary text almost never yields a value
+// made only of blank runes; the file channel carries NUL, which an environment
+// variable cannot. Serial: it mutates env.
 func TestLoad_password_blankness_matches_the_visible_content(t *testing.T) {
 	blank := []rune{' ', '\t', '\n', '\r', '\u00a0', '\u3000', '\u2028', '\ufeff', '\u200b', '\u00ad', '\u2060', '\u3164', '\U000E01F0'}
 	outsideBlank := []rune{'a', 'Z', '9', '!', '\u00e9', '\u65e5', '\x00', '\ufffd', '\u0600'}
@@ -149,14 +149,14 @@ func TestLoad_password_blankness_matches_the_visible_content(t *testing.T) {
 			if !errors.Is(err, errEmptyPassword) || !errors.Is(err, envx.ErrBlankSecret) {
 				fatalf("Load(PFX_PASSWORD_FILE=%q) = %v, want errEmptyPassword carrying envx.ErrBlankSecret: no rune is outside the blank class", content, err)
 			}
-		case strings.ContainsRune(content, 0):
+		case strings.ContainsFunc(content, func(r rune) bool { return r == 0 || r > 0xFFFF }):
 			if !errors.Is(err, errUnencodablePassword) {
-				fatalf("Load(PFX_PASSWORD_FILE=%q) = %v, want errUnencodablePassword: PKCS#12 cannot carry an embedded NUL", content, err)
+				fatalf("Load(PFX_PASSWORD_FILE=%q) = %v, want errUnencodablePassword: PKCS#12 carries neither NUL nor a rune outside the BMP", content, err)
 			}
 		default:
 			want := content
-			if strings.HasSuffix(want, "\n") {
-				want = strings.TrimSuffix(strings.TrimSuffix(want, "\n"), "\r")
+			if w, ok := strings.CutSuffix(want, "\n"); ok {
+				want = strings.TrimSuffix(w, "\r")
 			}
 			if err != nil || cfg.Password.Reveal() != want || cfg.PasswordStatus != passwordConfigured {
 				fatalf("Load(PFX_PASSWORD_FILE=%q) = %v, password %q, status %q; want %q kept as configured",
