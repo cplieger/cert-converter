@@ -1840,11 +1840,9 @@ func TestFallbackInterval_agrees_with_the_interval_Load_reports(t *testing.T) {
 
 // TestLoad_refuses_an_invisible_only_password_on_both_channels pins the guard on
 // both channels: a value nobody can see is BLANK, so the PFX_ALLOW_EMPTY_PASSWORD
-// opt-out governs it, and under the opt-out it is the empty password.
-//
-// envx's one rule finds it: a value of only White_Space or Default_Ignorable_Code_Point
-// characters (a byte-order mark an editor added, a zero-width space, a soft hyphen,
-// a variation selector, a Hangul filler) is ErrBlankSecret on either channel. A
+// opt-out governs it, and under the opt-out it is the empty password. envx's one
+// rule finds it: only White_Space or Default_Ignorable_Code_Point characters, such
+// as a byte-order mark an editor added, a zero-width space or a Hangul filler. A
 // supplementary one is also unencodable by PKCS#12, but the blank refusal comes
 // first, because its remedy, the opt-out, resolves it. Serial: it mutates env and
 // slog.Default.
@@ -1902,8 +1900,6 @@ func TestLoad_refuses_an_invisible_only_password_on_both_channels(t *testing.T) 
 					t.Errorf("Load(%s=%q, opt-out) logged %d WARN records matching %q, want exactly 1 (logs %v)",
 						ch.channel, tc.password, n, blankWarn, logs.Messages())
 				}
-				// "PFX password configured" is the INFO that once reported a
-				// mounted secret holding only a BOM as a configured secret.
 				if logs.Contains("PFX password configured") {
 					t.Errorf("Load(%s=%q, opt-out) logged the configured-secret INFO for a blank value (logs %v)",
 						ch.channel, tc.password, logs.Messages())
@@ -1949,9 +1945,8 @@ const paddedPasswordWarn = "the PFX password has leading or trailing whitespace"
 
 // setPasswordChannel configures the PFX password through exactly one delivery
 // channel, so a test can assert that both channels reach the same decision without
-// each case re-deriving the isolation. The file channel writes the value verbatim
-// (no trailing newline), because envx removes at most one trailing line ending from a
-// secret file and that removal would change the classification under test.
+// each case re-deriving the isolation. The file channel writes the supplied bytes
+// verbatim, adding no line ending, so a test reads exactly the value it names.
 func setPasswordChannel(t *testing.T, channel, password string) {
 	t.Helper()
 	switch channel {
@@ -1971,17 +1966,14 @@ func setPasswordChannel(t *testing.T, channel, password string) {
 	}
 }
 
-// TestLoad_derives_status_and_warnings_from_one_classification pins the whole point
-// of the single classification: for every class, on both delivery channels, the
-// status Config reports and the WARN set Load emits describe the SAME answer. A
-// guard, a warning or a status that drifted from the other two is exactly the defect
-// this shape closes, and each of the three is observable here.
-//
-// The absent-message assertions are what make it a derivation test rather than three
-// unrelated checks: a blank password must not also produce the generic empty record,
-// an unset one must not produce a blank record, and a configured one must produce
-// none. Serial: it mutates env and slog.Default.
-func TestLoad_derives_status_and_warnings_from_one_classification(t *testing.T) {
+// TestLoad_opt_out_status_and_warnings_describe_each_password pins, under the
+// PFX_ALLOW_EMPTY_PASSWORD opt-out and on both delivery channels, that the status
+// Config reports and the WARN set Load emits describe the same password. The absent
+// records matter as much as the present ones: a blank password must not also produce
+// the generic empty record, an unset one must not produce a blank record, and a
+// configured one must produce none. The guard without the opt-out is pinned by the
+// refusal tests. Serial: it mutates env and slog.Default.
+func TestLoad_opt_out_status_and_warnings_describe_each_password(t *testing.T) {
 	const (
 		emptyWarn     = "PFX_PASSWORD is empty"
 		blankEnvWarn  = "PFX_PASSWORD is blank"
@@ -1999,11 +1991,11 @@ func TestLoad_derives_status_and_warnings_from_one_classification(t *testing.T) 
 		wantWarns  []string
 	}{
 		{"unset", "", "", passwordEmpty, []string{emptyWarn}},
-		// envx refuses a set value with no visible character (empty, whitespace,
-		// format characters, variation selectors) on either channel as
-		// ErrBlankSecret, so it arrives as the empty password: the channel's
-		// blank record reports it and the generic empty-password line is
-		// suppressed.
+		// envx refuses a set value made only of White_Space or
+		// Default_Ignorable_Code_Point characters (empty, whitespace, a byte-order
+		// mark, a zero-width space) on either channel, so it arrives as the empty
+		// password: the channel's blank record reports it and the generic
+		// empty-password line is suppressed.
 		{"env empty", "PFX_PASSWORD", "", passwordEmpty, []string{blankEnvWarn}},
 		{"env whitespace-only", "PFX_PASSWORD", " \t", passwordEmpty, []string{blankEnvWarn}},
 		{"env format-only", "PFX_PASSWORD", "\ufeff", passwordEmpty, []string{blankEnvWarn}},

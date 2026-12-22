@@ -121,8 +121,8 @@ type resolvedInputPassword struct {
 // the bundle MAC before parsing certificates and keys, so that secret is the
 // trust boundary around parser work the dependency cannot preflight itself.
 // envx refuses a blank value before the encodability check runs, so a value of
-// supplementary invisible code points is answered with a real password as its
-// remedy, not a re-encoding.
+// supplementary default-ignorable code points is answered with a real password as
+// its remedy, not a re-encoding.
 func resolveInputPassword() (resolvedInputPassword, error) {
 	secret, source, secretErr := envx.SecretWithSource(inputPFXPasswordKey)
 	password := secret.Reveal()
