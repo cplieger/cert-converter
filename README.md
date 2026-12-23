@@ -84,7 +84,7 @@ Settings are environment variables, read when the container starts, so recreate 
 | `OUTPUT_FORMATS` | `pfx`, `pem` or `pfx,pem`. `pem` writes a `<name>.crt` and an unencrypted `<name>.key`. | `pfx` |
 | `OUTPUT_LAYOUT` | `flat` names each output after its certificate's own folder, so `<issuer>/<site>/<site>.crt` becomes `<site>/<site>.pfx`. `mirror` copies the whole folder path from `/input`. | `flat` |
 | `OUTPUT_LIFECYCLE` | What happens to output whose certificate is gone: `warn` logs it, `sync` deletes it, `keep` stays silent. | `warn` |
-| `INPUT_PFX_PASSWORD` | Password for PFX or P12 files under `/input`. Bundle input stays off while it and `INPUT_PFX_PASSWORD_FILE` are unset. Set but empty while `INPUT_PFX_PASSWORD_FILE` is unset, it stops the container at start. | _(unset)_ |
+| `INPUT_PFX_PASSWORD` | Password for PFX or P12 files under `/input`. Bundle input stays off while it and `INPUT_PFX_PASSWORD_FILE` are unset. Set but empty or blank while `INPUT_PFX_PASSWORD_FILE` is unset, it stops the container at start. | _(unset)_ |
 | `INPUT_EXCLUDE_PATHS` | Comma-separated paths under `/input` to leave unconverted. | _(unset)_ |
 | `FALLBACK_SCAN_HOURS` | Hours between full rechecks of `/input`, which catch changes the file watch missed. `0`, `false` and values above `24` mean one recheck every 24 hours. | `6` |
 | `METRICS_LISTEN_ADDR` | Address for a Prometheus metrics page, `/healthz` and `/readyz`, for example `:9468`. Empty opens no port. | _(unset)_ |

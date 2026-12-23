@@ -14,9 +14,9 @@ Every setting is an environment variable. The container reads them once when it 
 | `PFX_PASSWORD_FILE` | Path to a Docker secret holding that password. It wins over `PFX_PASSWORD`. | _(unset)_ |
 | `PFX_ALLOW_EMPTY_PASSWORD` | Set to `true` to let a missing or blank output password through as the empty password, which leaves the private key in each PFX file unprotected. A usable password from the selected source still wins: the file when `PFX_PASSWORD_FILE` is set, `PFX_PASSWORD` otherwise. It never applies to the input password. | `false` |
 
-The container refuses to start when no password is set, or when the password from the selected source, the file when `PFX_PASSWORD_FILE` is set and `PFX_PASSWORD` otherwise, is empty or blank, unless `PFX_ALLOW_EMPTY_PASSWORD=true` is set. Blank means the value is empty or made only of characters Unicode marks as whitespace or default-ignorable, such as a space, a byte-order mark, a zero-width space or a Hangul filler. A value that holds U+0600 ARABIC NUMBER SIGN or U+FFF9 to U+FFFB is not blank. With the opt-out, a blank value from either variable counts as the empty password, and a WARN at start names the variable to fix.
+The container refuses to start when no password is set, or when the password from the selected source, the file when `PFX_PASSWORD_FILE` is set and `PFX_PASSWORD` otherwise, is empty or blank, unless `PFX_ALLOW_EMPTY_PASSWORD=true` is set. Blank means empty or made only of characters Unicode marks as whitespace or default-ignorable, such as a space, a byte-order mark or a Hangul filler. U+0600 ARABIC NUMBER SIGN and U+FFF9 to U+FFFB are not blank. With the opt-out, a blank value from either variable counts as the empty password, and a WARN at start names the variable to fix.
 
-A value that is not blank must also be one PKCS#12 can encode, or the container refuses to start, because such a value would produce bundles no consumer can open with the configured secret. Three kinds of value are refused this way: a character outside the Basic Multilingual Plane, such as U+13430, a byte sequence that is not valid UTF-8, and an embedded NUL.
+A value that is not blank must also be one PKCS#12 can encode, or the container refuses to start, because such a value would produce bundles no consumer can open with the configured secret. Three kinds of value are refused this way. They are a character outside the Basic Multilingual Plane, such as U+13430, a byte sequence that is not valid UTF-8, and an embedded NUL.
 
 The error `the resolved PFX password is empty or blank` ends with the fix for the variable that supplied the password. When `PFX_PASSWORD_FILE` is unset, `PFX_PASSWORD` is unset, empty or blank in the container's environment, so set it to a real password where your deployment sets it. When it is set, the file it names is blank, so write the password into that file, or unset `PFX_PASSWORD_FILE` and set a real `PFX_PASSWORD`.
 
@@ -54,7 +54,7 @@ Both legacy profiles log a WARN at start, because their single-iteration SHA-1 M
 
 | Variable | Description | Default |
 | --- | --- | --- |
-| `INPUT_PFX_PASSWORD` | Password for PFX or P12 files under `/input`. Bundle input stays off while it and `INPUT_PFX_PASSWORD_FILE` are unset. | _(unset)_ |
+| `INPUT_PFX_PASSWORD` | Password for PFX or P12 files under `/input`. Bundle input stays off while it and `INPUT_PFX_PASSWORD_FILE` are unset. Set but empty or blank while `INPUT_PFX_PASSWORD_FILE` is unset, it stops the container at start. | _(unset)_ |
 | `INPUT_PFX_PASSWORD_FILE` | Path to a file holding that password | _(unset)_ |
 
 While no input password is set, bundle input is off. `.pfx` and `.p12` files are ignored, and PEM pairs convert as always. With `INPUT_PFX_PASSWORD_FILE` unset, an empty `INPUT_PFX_PASSWORD=` stops the container at start, so remove the variable to keep bundle input off. A configured value must not be blank, as `PFX_PASSWORD` defines it, because the bundle's authenticity is checked against it, and `PFX_ALLOW_EMPTY_PASSWORD` does not change that. It must also meet the same encoding rules as `PFX_PASSWORD`. A bundle that fails to decode counts as a conversion failure.
