@@ -144,7 +144,7 @@ func TestScanSources_partial_publication_fails_the_source(t *testing.T) {
 	inDir, outDir := t.TempDir(), t.TempDir()
 	certPEM, keyPEM := testcerts.GenerateSelfSignedCert(t, "partial.example.com", "ecdsa")
 	writePair(t, inDir, "site", certPEM, keyPEM)
-	if err := os.WriteFile(filepath.Join(outDir, "site.key"), bytes.Repeat([]byte{'x'}, len(keyPEM)), outputFileMode); err != nil {
+	if err := os.WriteFile(filepath.Join(outDir, "site.key"), bytes.Repeat([]byte{'x'}, len(keyPEM)), ownerOnlyMode); err != nil {
 		t.Fatalf("setup: write prior key artifact: %v", err)
 	}
 	// Older than any write the scan makes, so only the prior artifact dates it.

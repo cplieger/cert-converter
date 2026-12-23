@@ -86,6 +86,7 @@ type Config struct {
 	InputPassword   masked.Secret
 	EncoderName     convert.EncoderType
 	Lifecycle       outputpolicy.Lifecycle
+	FileMode        outputpolicy.FileMode
 	Layout          outputpolicy.Layout
 	PasswordStatus  passwordStatus
 	// Exclude names the input paths the operator declared are not this app's to
@@ -122,6 +123,12 @@ func Load() (Config, error) {
 	if !lifecycleKnown {
 		slog.Warn("unknown OUTPUT_LIFECYCLE, using the default",
 			"using", string(lifecycle), "expected", outputpolicy.LifecycleModes())
+	}
+
+	fileMode, fileModeKnown := outputpolicy.ParseFileMode(os.Getenv("OUTPUT_FILE_MODE"))
+	if !fileModeKnown {
+		slog.Warn("unknown OUTPUT_FILE_MODE, using the default",
+			"using", string(fileMode), "expected", outputpolicy.FileModes())
 	}
 
 	formats, formatsExplicit, formatsValid := resolveFormats()
@@ -162,6 +169,7 @@ func Load() (Config, error) {
 		SecretFilePaths:    slices.DeleteFunc([]string{pw.FilePath, inputPassword.FilePath}, func(p string) bool { return p == "" }),
 		EncoderName:        encName,
 		Lifecycle:          lifecycle,
+		FileMode:           fileMode,
 		Formats:            formats,
 		FormatsExplicit:    formatsExplicit,
 		Layout:             layoutMode,

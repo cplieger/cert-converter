@@ -37,6 +37,7 @@ func TestLoad_rejected_setting_warnings_name_the_setting_never_the_value(t *test
 		positions             string
 	}{
 		{setting: "OUTPUT_LIFECYCLE", raw: canary, message: "unknown OUTPUT_LIFECYCLE"},
+		{setting: "OUTPUT_FILE_MODE", raw: canary, message: "unknown OUTPUT_FILE_MODE"},
 		{setting: "PFX_ENCODER", raw: canary, message: "unknown PFX_ENCODER"},
 		{setting: "FALLBACK_SCAN_HOURS", raw: canary, message: "invalid FALLBACK_SCAN_HOURS"},
 		{setting: "FALLBACK_SCAN_HOURS", raw: numericCanary, message: "FALLBACK_SCAN_HOURS too large"},

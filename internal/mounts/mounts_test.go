@@ -23,7 +23,7 @@ const wantVolumeMissingMsg = "required volume is missing or not a directory"
 // reports whether Verify found both volumes usable.
 func verifyAndLog(t *testing.T, dirs Paths) bool {
 	t.Helper()
-	_, refusals := Verify(t.Context(), dirs)
+	_, refusals := Verify(t.Context(), dirs, 0o600)
 	for _, r := range refusals {
 		r.Log()
 	}
@@ -258,7 +258,7 @@ func TestWarnOutputNotWritable_reports_failed_probe(t *testing.T) {
 	}
 	logs := capture.Default(t)
 
-	warnOutputNotWritable(t.Context(), root)
+	warnOutputNotWritable(t.Context(), root, 0o600)
 
 	const msg = wantOutputNotWritableMsg
 	if n := logs.CountLevel(slog.LevelWarn, msg); n != 1 {
@@ -304,51 +304,56 @@ func stubOutputProbe(t *testing.T, res filesafe.ProbeResult, err error) {
 	t.Cleanup(func() { probeOutputWritable = prev })
 }
 
-// TestWarnOutputNotWritable_probes_with_the_artifact_mode pins that the startup probe
-// asks for the same owner-only mode the converted files are written at, so its reach
-// is what a converted file there gets, with the quiet logger and no folder creation.
-// The options the probe receives are replayed through a real write, because a
-// WriteOption is opaque: the file that write leaves behind is what those options mean.
+// TestWarnOutputNotWritable_probes_with_the_file_mode pins that the startup probe
+// asks for the mode it is given, the mode every converted file is written at, so
+// its reach is what a converted file there gets, with the quiet logger and no
+// folder creation. The options the probe receives are replayed through a real
+// write, because a WriteOption is opaque: the file that write leaves behind is
+// what those options mean.
 //
 // Serial (no t.Parallel): it swaps the probe seam.
-func TestWarnOutputNotWritable_probes_with_the_artifact_mode(t *testing.T) {
-	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = root.Close() })
-	prev := probeOutputWritable
-	var got []filesafe.WriteOption
-	probeOutputWritable = func(_ context.Context, _ *os.Root, _ string, opts ...filesafe.WriteOption) (filesafe.ProbeResult, error) {
-		got = opts
-		return filesafe.ProbeResult{Dir: dir}, nil
-	}
-	t.Cleanup(func() { probeOutputWritable = prev })
+func TestWarnOutputNotWritable_probes_with_the_file_mode(t *testing.T) {
+	for _, mode := range []os.FileMode{0o600, 0o640} {
+		t.Run(mode.String(), func(t *testing.T) {
+			dir := t.TempDir()
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = root.Close() })
+			prev := probeOutputWritable
+			var got []filesafe.WriteOption
+			probeOutputWritable = func(_ context.Context, _ *os.Root, _ string, opts ...filesafe.WriteOption) (filesafe.ProbeResult, error) {
+				got = opts
+				return filesafe.ProbeResult{Dir: dir}, nil
+			}
+			t.Cleanup(func() { probeOutputWritable = prev })
 
-	warnOutputNotWritable(t.Context(), root)
+			warnOutputNotWritable(t.Context(), root, mode)
 
-	if !slices.Contains(got, filesafe.WriteOption(quiet)) {
-		t.Errorf("warnOutputNotWritable probed without the quiet logger option: filesafe would report the probe's reach a second time")
-	}
-	// filesafe returns ErrModeNotStored from a probe only when a mkdir option asks
-	// it to create a folder; replayed into a missing folder, these options must not.
-	if _, err := filesafe.WriteFileInRoot(t.Context(), root, "missing/replay", []byte("x"), got...); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("a write with the probe's options into a missing folder = %v, want fs.ErrNotExist: the probe asks filesafe to create folders, the one case where it can refuse with ErrModeNotStored", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "missing")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the replay created the folder %q (stat %v)", "missing", err)
-	}
-	if _, err := filesafe.WriteFileInRoot(t.Context(), root, "replay", []byte("x"), got...); err != nil {
-		t.Fatalf("Setup: WriteFileInRoot(replay) with the probe's options: %v", err)
-	}
-	info, err := os.Stat(filepath.Join(dir, "replay"))
-	if err != nil {
-		t.Fatalf("Setup: Stat(replay): %v", err)
-	}
-	if perm := info.Mode().Perm(); perm != ArtifactMode {
-		t.Errorf("warnOutputNotWritable probed with options that write mode %v, want %v: the probe must"+
-			" ask for the mode every converted file is written at", perm, ArtifactMode)
+			if !slices.Contains(got, filesafe.WriteOption(quiet)) {
+				t.Errorf("warnOutputNotWritable probed without the quiet logger option: filesafe would report the probe's reach a second time")
+			}
+			// filesafe returns ErrModeNotStored from a probe only when a mkdir option asks
+			// it to create a folder; replayed into a missing folder, these options must not.
+			if _, err := filesafe.WriteFileInRoot(t.Context(), root, "missing/replay", []byte("x"), got...); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a write with the probe's options into a missing folder = %v, want fs.ErrNotExist: the probe asks filesafe to create folders, the one case where it can refuse with ErrModeNotStored", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "missing")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the replay created the folder %q (stat %v)", "missing", err)
+			}
+			if _, err := filesafe.WriteFileInRoot(t.Context(), root, "replay", []byte("x"), got...); err != nil {
+				t.Fatalf("Setup: WriteFileInRoot(replay) with the probe's options: %v", err)
+			}
+			info, err := os.Stat(filepath.Join(dir, "replay"))
+			if err != nil {
+				t.Fatalf("Setup: Stat(replay): %v", err)
+			}
+			if perm := info.Mode().Perm(); perm != mode {
+				t.Errorf("warnOutputNotWritable(%v) probed with options that write mode %v, want %v: the probe must"+
+					" ask for the mode every converted file is written at", mode, perm, mode)
+			}
+		})
 	}
 }
 
@@ -493,7 +498,7 @@ func TestWarnOutputNotWritable_maps_every_probe_stage_to_its_own_warning(t *test
 			stubOutputProbe(t, tc.res, tc.probeErr)
 			logs := capture.Default(t)
 
-			warnOutputNotWritable(t.Context(), root)
+			warnOutputNotWritable(t.Context(), root, 0o600)
 
 			if got := logs.Len(); got != tc.wantRecords {
 				t.Fatalf("warnOutputNotWritable logged %d records, want %d (logs %v)",
@@ -543,7 +548,7 @@ func TestVerify_returns_its_refusals_unlogged(t *testing.T) {
 	absent := filepath.Join(t.TempDir(), "absent")
 	logs := capture.Default(t)
 
-	reach, refusals := Verify(t.Context(), Paths{Input: t.TempDir(), Output: absent})
+	reach, refusals := Verify(t.Context(), Paths{Input: t.TempDir(), Output: absent}, 0o600)
 	if reach != nil {
 		t.Errorf("Verify(missing output) returned the reach %v, want nil beside a refusal", reach)
 	}
@@ -578,7 +583,7 @@ func TestVerify_probes_on_the_callers_context(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, refusals := Verify(ctx, Paths{Input: dir, Output: dir}); len(refusals) != 0 {
+	if _, refusals := Verify(ctx, Paths{Input: dir, Output: dir}, 0o600); len(refusals) != 0 {
 		t.Fatalf("Verify(%q) returned %d refusals, want none", dir, len(refusals))
 	}
 	if !called || !errors.Is(gotErr, context.Canceled) {

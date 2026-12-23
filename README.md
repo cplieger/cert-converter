@@ -91,14 +91,14 @@ Settings are environment variables, read when the container starts, so recreate 
 | `ALLOWED_HOSTS` | Comma-separated `Host` names or IPs that port serves, such as `cert-converter,192.0.2.10`. List the name your scraper uses. Unset answers only requests the container sends to `localhost` or its own IP address, so a scraper must be listed. | _(unset)_ |
 | `LOG_LEVEL` | `debug`, `info`, `warn` or `error`. The log alert rules need `info`. | `info` |
 
-`INPUT_PFX_PASSWORD_FILE` and `MAX_SCAN_ENTRIES` are in [Configuration](docs/configuration.md).
+`INPUT_PFX_PASSWORD_FILE` and `MAX_SCAN_ENTRIES` are in [Configuration](docs/configuration.md), and `OUTPUT_FILE_MODE` is in [Output files](docs/output-files.md#file-modes).
 
 | Mount | Description |
 | --- | --- |
 | `/input` | Certificate folder, read-only and searched to any depth. Must be readable by the container's user. |
 | `/output` | Converted files. Must be writable by the container's user. |
 
-Converted files are written at mode `0600`, so where the filesystem enforces modes only the container's user can read them, and the app that reads them must run as that user or as root. cert-converter warns when it finds one wider. The container opens no port unless you set `METRICS_LISTEN_ADDR`.
+Converted files are written at mode `0600` by default, so where the filesystem enforces modes only the container's user can read them, and the app that reads them must run as that user or as root. `OUTPUT_FILE_MODE=0640` lets an app in the files' group read them too. cert-converter warns when it finds one wider than its mode allows. The container opens no port unless you set `METRICS_LISTEN_ADDR`.
 
 ## Security
 

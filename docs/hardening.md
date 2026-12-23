@@ -28,7 +28,7 @@ A password file mounted under `/input` is not input. The watcher and the scanner
 
 Other files beside it, for example a rotation tool's temporary file or a newly named secret directory, are watched like any file under `/input`. Their events are logged at debug level under their own names and can start a scan. Mount secrets outside `/input`, for example under `/run/secrets`, so no rotation activity reaches the watched tree.
 
-`OUTPUT_FORMATS=pem` writes each private key as a plaintext `<name>.key` file with mode `0600`. A PFX file protects its key with `PFX_PASSWORD`, and a PEM key file has no such layer. Turn `pem` on only where the output mount itself is access-controlled. The `legacy` and `legacyrc2` encoding profiles weaken that protection, as [Configuration](configuration.md#encoding-profiles) explains.
+`OUTPUT_FORMATS=pem` writes each private key as a plaintext `<name>.key` file with mode `0600`, or `0640` under `OUTPUT_FILE_MODE=0640`, where the files' group can read it too. A PFX file protects its key with `PFX_PASSWORD`, and a PEM key file has no such layer. Turn `pem` on only where the output mount itself is access-controlled. The `legacy` and `legacyrc2` encoding profiles weaken that protection, as [Configuration](configuration.md#encoding-profiles) explains.
 
 ## Hardened deployment
 

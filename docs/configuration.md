@@ -1,6 +1,6 @@
 # Configuration
 
-This page explains the cert-converter settings other than the output-file settings, the two mounts and who can read the files it writes. [Output files](output-files.md) explains `OUTPUT_FORMATS`, `OUTPUT_LAYOUT` and `OUTPUT_LIFECYCLE`. It is for readers who want to change more than the quick start sets.
+This page explains the cert-converter settings other than the output-file settings, the two mounts and who can read the files it writes. [Output files](output-files.md) explains `OUTPUT_FORMATS`, `OUTPUT_LAYOUT`, `OUTPUT_LIFECYCLE` and `OUTPUT_FILE_MODE`. It is for readers who want to change more than the quick start sets.
 
 ## Where settings live
 
@@ -48,7 +48,7 @@ Both legacy profiles log a WARN at start, because their single-iteration SHA-1 M
 
 ## Output files
 
-`OUTPUT_FORMATS`, `OUTPUT_LAYOUT` and `OUTPUT_LIFECYCLE` decide which files cert-converter writes to `/output`, where it puts them, and what happens to files it no longer produces. [Output files](output-files.md) explains each value.
+`OUTPUT_FORMATS`, `OUTPUT_LAYOUT`, `OUTPUT_LIFECYCLE` and `OUTPUT_FILE_MODE` decide which files cert-converter writes to `/output`, where it puts them, what happens to files it no longer produces, and who can read them. [Output files](output-files.md) explains each value.
 
 ## Bundle input
 
@@ -131,11 +131,11 @@ A source is skipped because it is an orphan, unchanged or excluded, or a bundle 
 
 Mount the output folder itself at `/output`. A link there, even to a folder, stops the start with `required volume is a symbolic link; refusing to start`, because a link could move where the private keys are written. Each scan opens `/output` the same way, so a link put there after the start fails that scan and nothing is written through it. A link at `/input` is followed.
 
-`/output` is a delivery folder: the apps that read the converted files reach it on purpose, so cert-converter never judges who can reach the folder or the folders below it, and never needs to own it. It judges only the files it writes. Each is written `0600`, and when one is found wider than that, or its reach cannot be shown, cert-converter logs `a file cert-converter wrote in /output is not shown owner-only`, raises the `data_reach_wide` condition and keeps running. [File modes](output-files.md#file-modes) says how it reads each file and what it cannot see.
+`/output` is a delivery folder: the apps that read the converted files reach it on purpose, so cert-converter never judges who can reach the folder or the folders below it, and never needs to own it. It judges only the files it writes. Each is written at the mode `OUTPUT_FILE_MODE` names, `0600` by default. When one is found wider than that mode allows, or its reach cannot be shown, cert-converter logs `a file cert-converter wrote in /output is not shown owner-only`, raises the `data_reach_wide` condition and keeps running. [File modes](output-files.md#file-modes) says how it reads each file and what it cannot see.
 
 Create the host output folder before the first start, with write access for that user: owning it is the simplest way. With the default user, run `mkdir -p /path/to/converted/output && sudo chown 1000:1000 /path/to/converted/output`. If `.env` sets `PUID` and `PGID`, use those numbers. If `/output` is not writable, the startup log says so and every conversion fails.
 
-Generated files are mode `0600` and the folders cert-converter creates are `0750`, all owned by that user. The app that reads them must run as the same user or as a privileged process. Group membership is not enough, because mode `0600` gives the group no read access.
+Generated files are mode `0600` by default, cert-converter asks for mode `0750` on the folders it creates, and all are owned by that user. The app that reads them must then run as the same user or as a privileged process. Group membership is not enough, because mode `0600` gives the group no read access. With `OUTPUT_FILE_MODE=0640`, an app in the files' group can read them, and [File modes](output-files.md#file-modes) says which group that is.
 
 ## Commands
 

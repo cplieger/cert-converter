@@ -390,16 +390,18 @@ func runWatcher(ctx context.Context) int {
 			"encoder", cfg.EncoderName,
 			"input_password_configured", cfg.InputPasswordReady,
 			"output_formats", strings.Join(cfg.Formats.Names(), ","), "output_layout", string(cfg.Layout),
-			"output_lifecycle", string(cfg.Lifecycle), "max_scan_entries", cfg.MaxScanEntries,
+			"output_lifecycle", string(cfg.Lifecycle), "output_file_mode", string(cfg.FileMode),
+			"max_scan_entries", cfg.MaxScanEntries,
 			"excluded_input_paths", excludedPathsAttr(cfg.Exclude.Paths(), secretFiles),
 		},
 	)...)
 
 	// Verify owns the handles it opens: it proves both volumes openable, probes
-	// /output for write access through the handle it just proved and returns the
-	// probe file's reach, and releases both before returning. It returns its
-	// refusals unlogged, so a stop that landed during the check logs none of them.
-	probeReach, refusals := verifyVolumes(ctx, requiredVolumes)
+	// /output for write access at the files' mode through the handle it just
+	// proved and returns the probe file's reach, and releases both before
+	// returning. It returns its refusals unlogged, so a stop that landed during
+	// the check logs none of them.
+	probeReach, refusals := verifyVolumes(ctx, requiredVolumes, cfg.FileMode.Perm())
 	if ctx.Err() != nil {
 		return shutDown(ctx)
 	}
@@ -424,6 +426,7 @@ func runWatcher(ctx context.Context) int {
 		InputPasswordReady: cfg.InputPasswordReady,
 		Encoder:            cfg.EncoderName,
 		Lifecycle:          cfg.Lifecycle,
+		FileMode:           cfg.FileMode,
 		Formats:            cfg.Formats,
 		FormatsExplicit:    cfg.FormatsExplicit,
 		Layout:             cfg.Layout,
