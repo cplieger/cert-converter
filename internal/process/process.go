@@ -229,6 +229,10 @@ type Options struct {
 	// InputPasswordReady is false unless a non-blank value or the explicit
 	// empty-password opt-in was set.
 	InputPasswordReady bool
+	// FileMode is the mode every file a scan writes in /output takes; the zero
+	// value is owner-only (FileMode.Perm). The file guard expects the reach it
+	// gives (expectedReach).
+	FileMode outputpolicy.FileMode
 }
 
 // Scanner walks a certificate directory, resolves PEM pairs and PKCS#12
@@ -282,7 +286,7 @@ func New(opts *Options) *Scanner {
 		standing:     newStanding(),
 		claims:       make(map[string]stemClaim),
 		sources:      make(map[string]sourceFact),
-		fileReach:    &fileReaches{probe: normalized.ProbeReach},
+		fileReach:    &fileReaches{probe: normalized.ProbeReach, expect: expectedReach(normalized.FileMode.Perm())},
 	}
 	// The start probe's prediction is logged now, to the process logger, so its
 	// warning does not wait for a first scan that may be long or never open
@@ -404,7 +408,7 @@ func (s *Scanner) scan(ctx context.Context, held *scanLog) (ScanResult, error) {
 		cleanupFormats = outputpolicy.Formats{PFX: true, PEM: true}
 	}
 	out := &store{
-		root: outHandle, reach: s.fileReach, maxEntries: s.opts.MaxScanEntries, formats: cleanupFormats,
+		root: outHandle, fileMode: s.opts.FileMode, reach: s.fileReach, maxEntries: s.opts.MaxScanEntries, formats: cleanupFormats,
 		log: held.log, keep: held.keep, audit: held.audit,
 	}
 	if now := sweepClock(); s.lastSweep.IsZero() || now.Sub(s.lastSweep) >= staleTempAge {

@@ -1747,6 +1747,54 @@ func TestLoad_wires_output_lifecycle(t *testing.T) {
 	}
 }
 
+// TestLoad_wires_output_file_mode pins OUTPUT_FILE_MODE end to end: Load carries
+// the parsed mode into Config.FileMode, and a value outside the two spellings
+// warns, names the mode in effect and the accepted ones, never echoes the value,
+// and keeps the files owner-only while still starting. Serial: it swaps
+// slog.Default().
+func TestLoad_wires_output_file_mode(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		raw      string
+		want     outputpolicy.FileMode
+		wantWarn bool
+	}{
+		{"unset defaults to owner-only", "", outputpolicy.FileModeOwner, false},
+		{"explicit 0600", "0600", outputpolicy.FileModeOwner, false},
+		{"0640 is wired through", "0640", outputpolicy.FileModeGroup, false},
+		{"a wider mode warns and stays owner-only", "0644", outputpolicy.FileModeOwner, true},
+		{"another spelling of 0640 warns and stays owner-only", "640", outputpolicy.FileModeOwner, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PFX_PASSWORD", "pw")
+			t.Setenv("OUTPUT_FILE_MODE", tc.raw)
+			logs := capture.Default(t)
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() with OUTPUT_FILE_MODE=%q = %v, want nil (an unknown value must not fail startup)", tc.raw, err)
+			}
+			if cfg.FileMode != tc.want {
+				t.Errorf("Load() with OUTPUT_FILE_MODE=%q FileMode = %q, want %q", tc.raw, cfg.FileMode, tc.want)
+			}
+			const msg = "unknown OUTPUT_FILE_MODE, using the default"
+			if warned := logs.CountLevel(slog.LevelWarn, msg); warned != map[bool]int{true: 1, false: 0}[tc.wantWarn] {
+				t.Errorf("Load() with OUTPUT_FILE_MODE=%q logged %d WARNs %q, want %v (log: %v)", tc.raw, warned, msg, tc.wantWarn, logs.Messages())
+			}
+			if !tc.wantWarn {
+				return
+			}
+			assertValueOmitted(t, logs, msg, tc.raw)
+			if !logs.HasAttr(msg, "using", "0600") {
+				t.Errorf("Load() with OUTPUT_FILE_MODE=%q WARN does not name the mode in effect, 0600 (logs %v)", tc.raw, logs.Messages())
+			}
+			if !logs.HasAttr(msg, "expected", "[0600 0640]") {
+				t.Errorf("Load() with OUTPUT_FILE_MODE=%q WARN does not list both accepted modes (logs %v)", tc.raw, logs.Messages())
+			}
+		})
+	}
+}
+
 // TestLoad_unencodable_secret_file_names_the_file_channel pins the half of the
 // refusal that actually redirects the operator: when the rejected secret came
 // from the mounted file, the error must name PFX_PASSWORD_FILE, because the

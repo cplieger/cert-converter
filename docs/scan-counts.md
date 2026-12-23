@@ -34,7 +34,7 @@ A source the scan did not reach keeps its previous outcome and time. A source th
 | `orphan_removal_disabled` | `1` when `OUTPUT_LIFECYCLE=sync` could not prove an output orphaned, so it removed nothing |
 | `previous_layout_retained` | `1` when `sync` kept files from a previous `OUTPUT_LAYOUT` |
 | `cleanup_degraded` | `1` when leftover temporary files under `/output` could not be removed |
-| `data_reach_wide` | `1` when a file cert-converter wrote in `/output` reads wider than owner-only, or its reach could not be shown. A file a scan could not read keeps its last reading |
+| `data_reach_wide` | `1` when a file cert-converter wrote in `/output` reads wider than `OUTPUT_FILE_MODE` allows, or its reach could not be shown. A file a scan could not read keeps its last reading |
 
 `total` leaves out a bundle skipped while bundle input is off, and a bundle a higher-precedence sibling shadows. It also leaves out an unreadable entry, a vanished entry and an unresolved symlink, which the walk could not enter. A folder or other non-regular file where a source file should be counts in `unreadable`. It counts in `total` only as a claimant of a name collision, and the scan still counts the sources inside such a folder. A relative source symlink whose target does not exist inside `/input` is a deleted source and is in no count.
 

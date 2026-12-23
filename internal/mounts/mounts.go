@@ -43,11 +43,12 @@ func (r Refusal) Log() {
 // Verify checks that every required mount already exists as a directory the
 // running UID can open, /output as the directory itself rather than a link to
 // one, and probes /output for write access on ctx, through the handle it just
-// proved openable. It returns the probe file's reach, what a converted file
-// written at the /output root would publish now (nil when only its owner could
-// reach it, or when no probe file was written), and one Refusal per offending
-// mount, with a nil reach, when either is unusable: no probe outcome refuses.
-func Verify(ctx context.Context, dirs Paths) (*filesafe.Reach, []Refusal) {
+// proved openable, with a file written at mode, the mode every file written
+// there takes. It returns the probe file's reach, what a converted file written
+// at the /output root would publish now (nil when only its owner could reach
+// it, or when no probe file was written), and one Refusal per offending mount,
+// with a nil reach, when either is unusable: no probe outcome refuses.
+func Verify(ctx context.Context, dirs Paths, mode os.FileMode) (*filesafe.Reach, []Refusal) {
 	var refusals []Refusal
 	// Both volumes are inspected before any refusal, so one startup attempt
 	// names every offender.
@@ -70,7 +71,7 @@ func Verify(ctx context.Context, dirs Paths) (*filesafe.Reach, []Refusal) {
 	// Against the guard's OWN handle, so the probe writes into the object the guard
 	// inspected instead of re-resolving the path; keeping the handle inside this
 	// function is what makes that the only possible arrangement.
-	return warnOutputNotWritable(ctx, output), nil
+	return warnOutputNotWritable(ctx, output, mode), nil
 }
 
 // OpenOutput opens the /output volume at path as a confined root the way the
@@ -223,25 +224,22 @@ func closeRoot(root *os.Root, role string) {
 // package-var seam in the same style as main's runProbe and requiredVolumes.
 var probeOutputWritable = filesafe.ProbeWritableInRoot
 
-// ArtifactMode is the mode every converted file is written at. The startup probe
-// writes at it too, so the probe file's reach is what a converted file there gets.
-const ArtifactMode os.FileMode = 0o600
-
 // staleTempRemediation is the operator action for a probe file left behind.
 const staleTempRemediation = "the unlink that would have removed it was just refused, so the per-scan " +
 	"stale-temp sweep (the same unlink through the same handle) can only reclaim it once that refusal is gone: " +
 	"check that the UID in user: owns the output volume's host directory and that the mount is not read-only"
 
 // warnOutputNotWritable probes output write access under the running UID, through
-// the same confined handle the volume guard already proved openable, and returns
-// the probe file's reach. The probe checks ctx, the process's stop signal, once
+// the same confined handle the volume guard already proved openable, with a file
+// at mode, so its reach is what a converted file there gets, and returns the
+// probe file's reach. The probe checks ctx, the process's stop signal, once
 // before it creates anything; its stages are single filesystem calls the OS does
 // not make interruptible, so a stop cannot shorten a wedged mount. A stop that
 // landed while it ran ends the start as a shutdown, so the probe's outcome is
 // then not reported. The probe logs nothing itself: its reach is the caller's to
 // report.
-func warnOutputNotWritable(ctx context.Context, root *os.Root) *filesafe.Reach {
-	res, err := probeOutputWritable(ctx, root, ".", filesafe.WithMode(ArtifactMode), quiet)
+func warnOutputNotWritable(ctx context.Context, root *os.Root, mode os.FileMode) *filesafe.Reach {
+	res, err := probeOutputWritable(ctx, root, ".", filesafe.WithMode(mode), quiet)
 	switch {
 	case err != nil:
 		// A non-nil error means only "the probe was not attempted": a stop that

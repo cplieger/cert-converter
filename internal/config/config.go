@@ -109,6 +109,8 @@ type Config struct {
 	// InputPasswordReady is false when no input password is configured; PEM
 	// conversion remains available, and bundle conversion is disabled.
 	InputPasswordReady bool
+	// FileMode is OUTPUT_FILE_MODE, the mode every file written to /output takes.
+	FileMode outputpolicy.FileMode
 }
 
 // Load reads environment variables and returns a populated Config.
@@ -122,6 +124,12 @@ func Load() (Config, error) {
 	if !lifecycleKnown {
 		slog.Warn("unknown OUTPUT_LIFECYCLE, using the default",
 			"using", string(lifecycle), "expected", outputpolicy.LifecycleModes())
+	}
+
+	fileMode, fileModeKnown := outputpolicy.ParseFileMode(os.Getenv("OUTPUT_FILE_MODE"))
+	if !fileModeKnown {
+		slog.Warn("unknown OUTPUT_FILE_MODE, using the default",
+			"using", string(fileMode), "expected", outputpolicy.FileModes())
 	}
 
 	formats, formatsExplicit, formatsValid := resolveFormats()
@@ -162,6 +170,7 @@ func Load() (Config, error) {
 		SecretFilePaths:    slices.DeleteFunc([]string{pw.FilePath, inputPassword.FilePath}, func(p string) bool { return p == "" }),
 		EncoderName:        encName,
 		Lifecycle:          lifecycle,
+		FileMode:           fileMode,
 		Formats:            formats,
 		FormatsExplicit:    formatsExplicit,
 		Layout:             layoutMode,

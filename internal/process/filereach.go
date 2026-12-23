@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"maps"
+	"os"
 	"slices"
 
 	"github.com/cplieger/cert-converter/internal/logtext"
@@ -11,10 +12,12 @@ import (
 )
 
 // FileReach is the data_reach_wide instance over the files cert-converter writes
-// in /output at a mode of its own choosing: who besides their owner can reach
-// them, as the widest current reading.
+// in /output at a mode of its own choosing: who besides their owner, and the
+// owning group under OUTPUT_FILE_MODE=0640, can reach them, as the widest
+// current reading.
 type FileReach struct {
-	// Grant is health's grant fact for Reach (grantOf).
+	// Grant is health's grant fact for the part of Reach beyond the expected
+	// classes (grantOf of fileReaches.beyond).
 	Grant string
 	// First is the file Reach was read on, relative to /output: the first in path
 	// order among the widest readings, or "" for the start probe's prediction.
@@ -30,7 +33,7 @@ type FileReach struct {
 const fileReachMsg = "a file cert-converter wrote in /output is not shown owner-only"
 
 // fileReachRemediation is the operator action for fileReachMsg.
-const fileReachRemediation = "for a group or other grant, set the file back to mode 0600; for an access-list grant, " +
+const fileReachRemediation = "for a group or other grant, set the file back to the mode OUTPUT_FILE_MODE names (0600 unless it is 0640); for an access-list grant, " +
 	"remove the entry that widens files in /output; on a share that does not enforce file modes (SMB, an NFS " +
 	"client mount) the reach stays unproven, which is expected there"
 
@@ -42,19 +45,48 @@ const (
 
 // fileReaches is the reach reading of each file cert-converter wrote or found
 // in /output, by path relative to /output, for the files that read wider than
-// owner-only: a write replaces a file's reading, a file found again replaces
-// it, and a file shown gone drops it. A file the scan did not reach keeps its
-// last reading.
+// their mode allows: a write replaces a file's reading, a file found again
+// replaces it, and a file shown gone drops it. A file the scan did not reach
+// keeps its last reading.
 type fileReaches struct {
 	// probe is the start probe's prediction for a file written at the /output
 	// root, held until a scan runs to the end and its readings replace it.
 	probe *filesafe.Reach
-	// files holds every file's last reading, nil for one shown owner-only.
+	// files holds every file's last reading, nil for one that shows no class
+	// beyond expect.
 	files map[string]*filesafe.Reach
+	// expect is the classes the files' mode lets reach them (expectedReach),
+	// which the guard does not report.
+	expect filesafe.PrincipalClass
 }
 
-// set records rel's reading, nil for owner-only, and logs a wide one to log. A
-// nil fileReaches records nothing.
+// expectedReach is who besides the owner a file written at mode is meant to
+// reach: its owning group, by access-control entry or by mode bits, when mode
+// lets the group read it, and nobody otherwise.
+func expectedReach(mode os.FileMode) filesafe.PrincipalClass {
+	if mode&0o040 != 0 {
+		return filesafe.PrincipalOwningGroup | filesafe.PrincipalGroupBits
+	}
+	return 0
+}
+
+// beyond is the part of reach the guard reports: its classes less the expected
+// ones, nil when none is left. An unproven reach is returned whole, since
+// nothing shows that only the expected classes reach the file.
+func (r *fileReaches) beyond(reach *filesafe.Reach) *filesafe.Reach {
+	if reach == nil || reach.Kind == filesafe.ReachUnproven {
+		return reach
+	}
+	b := *reach
+	b.Principals &^= r.expect
+	if b.Principals == 0 {
+		return nil
+	}
+	return &b
+}
+
+// set records rel's reading, nil for one with no class beyond the expected
+// ones, and logs a wide one to log. A nil fileReaches records nothing.
 func (r *fileReaches) set(log *slog.Logger, rel string, reach *filesafe.Reach) {
 	if r == nil {
 		return
@@ -62,10 +94,13 @@ func (r *fileReaches) set(log *slog.Logger, rel string, reach *filesafe.Reach) {
 	if r.files == nil {
 		r.files = make(map[string]*filesafe.Reach)
 	}
-	r.files[rel] = reach
-	if reach != nil {
-		log.Debug(fileReachMsg, "path", logtext.Path(rel), "grant", grantOf(reach), "reach", reach.String())
+	wide := r.beyond(reach)
+	if wide == nil {
+		r.files[rel] = nil
+		return
 	}
+	r.files[rel] = reach
+	log.Debug(fileReachMsg, "path", logtext.Path(rel), "grant", grantOf(wide), "reach", reach.String())
 }
 
 // drop forgets rel's reading: no file of cert-converter's is at rel any more.
@@ -95,11 +130,12 @@ func (r *fileReaches) keepOnly(keep func(rel string) bool) {
 // instance is the data_reach_wide instance the readings hold: the widest of the
 // file readings and, until a scan runs to the end, the start probe's
 // prediction, so a scan that stops part way never shows a narrower grant than
-// the prediction; nil when none shows anything beyond the owner.
+// the prediction; nil when none shows a class beyond the expected ones. A
+// grant is that of the classes beyond them; the reach is the whole reading.
 func (r *fileReaches) instance() *FileReach {
 	var widest *FileReach
-	if r.probe != nil {
-		widest = &FileReach{Grant: grantOf(r.probe), Reach: *r.probe}
+	if wide := r.beyond(r.probe); wide != nil {
+		widest = &FileReach{Grant: grantOf(wide), Reach: *r.probe}
 	}
 	files := 0
 	for _, rel := range slices.Sorted(maps.Keys(r.files)) {
@@ -108,7 +144,7 @@ func (r *fileReaches) instance() *FileReach {
 			continue
 		}
 		files++
-		if grant := grantOf(reach); widest == nil || grantRank(grant) > grantRank(widest.Grant) {
+		if grant := grantOf(r.beyond(reach)); widest == nil || grantRank(grant) > grantRank(widest.Grant) {
 			widest = &FileReach{Grant: grant, First: rel, Reach: *reach}
 		}
 	}
@@ -120,8 +156,9 @@ func (r *fileReaches) instance() *FileReach {
 
 // reportFileReach reports the readings' instance as the standing data_reach_wide
 // condition and returns it: a WARN when it begins or its grant changes, DEBUG
-// while it holds, and the clear record once no reading is wider than owner-only,
-// to log. A scan that ran to the end has replaced the start probe's prediction.
+// while it holds, and the clear record once no reading shows a class beyond
+// the expected ones, to log. A scan that ran to the end has replaced the start
+// probe's prediction.
 func (s *Scanner) reportFileReach(log *slog.Logger, complete bool) *FileReach {
 	if complete {
 		s.fileReach.probe = nil

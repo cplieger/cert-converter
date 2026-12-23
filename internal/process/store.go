@@ -23,11 +23,8 @@ import (
 	"github.com/cplieger/go/filesafe"
 )
 
-// Output file and directory modes.
-const (
-	outputFileMode = mounts.ArtifactMode
-	outputDirMode  = 0o750
-)
+// outputDirMode is the mode of every folder cert-converter creates in /output.
+const outputDirMode = 0o750
 
 // outputPermRemediation is the shared remediation hint for /output permission and
 // inspection WARNs.
@@ -36,6 +33,9 @@ const outputPermRemediation = "check /output ownership and permissions for the U
 // store owns every touch of the output tree.
 type store struct {
 	root *os.Root
+	// fileMode is the mode every file this store writes takes (Options.FileMode);
+	// the zero value writes owner-only (outputpolicy.FileMode.Perm).
+	fileMode outputpolicy.FileMode
 	// log, keep and audit hold this scan's detail, its scan-wide records and the
 	// audits of the removals it completes, until Run decides (scanLog).
 	log, keep, audit *slog.Logger
@@ -101,7 +101,7 @@ func (s *store) writeBounded(ctx context.Context, log *slog.Logger, rel string, 
 	}
 	defer func() { _ = parent.Close() }()
 	res, err := writeFileInRoot(ctx, parent, base, data,
-		filesafe.WithMode(outputFileMode),
+		filesafe.WithMode(s.fileMode.Perm()),
 		filesafe.WithMaxBytes(maxBytes),
 		mounts.Quiet(),
 	)

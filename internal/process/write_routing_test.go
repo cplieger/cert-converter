@@ -345,7 +345,7 @@ func TestStoreWrite_a_cancellation_shaped_refusal_under_a_live_scan_keeps_the_lo
 // directory there meets the operator layout it cannot publish through.
 func writeBlocker(t *testing.T, path string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte("blocker"), outputFileMode); err != nil {
+	if err := os.WriteFile(path, []byte("blocker"), ownerOnlyMode); err != nil {
 		t.Fatalf("setup: WriteFile(blocker): %v", err)
 	}
 }
@@ -430,7 +430,7 @@ func TestScannerRun_rewrites_a_bundle_it_could_not_verify(t *testing.T) {
 		},
 		"a prior the preflight refuses": func(t *testing.T, path string) {
 			t.Helper()
-			if err := os.WriteFile(path, []byte("not a pkcs12 bundle"), outputFileMode); err != nil {
+			if err := os.WriteFile(path, []byte("not a pkcs12 bundle"), ownerOnlyMode); err != nil {
 				t.Fatalf("setup: WriteFile: %v", err)
 			}
 		},
@@ -641,7 +641,7 @@ func TestScannerRun_when_the_output_parent_cannot_be_pinned(t *testing.T) {
 		t.Fatalf("setup: Encode: %v", err)
 	}
 	pfxPath := filepath.Join(realDir, "chain.pfx")
-	if err := os.WriteFile(pfxPath, current, outputFileMode); err != nil {
+	if err := os.WriteFile(pfxPath, current, ownerOnlyMode); err != nil {
 		t.Fatalf("setup: WriteFile: %v", err)
 	}
 	// ...and the mirrored name is a relative symlink to it: inside the root, so
@@ -701,7 +701,7 @@ func TestScannerRun_when_a_file_blocks_the_mirrored_output_directory(t *testing.
 	}
 	writePair(t, inputSub, "chain", chainPEM, keyPEM)
 	// A regular file where the mirrored output directory has to be created.
-	if err := os.WriteFile(filepath.Join(outRoot, "sub"), []byte("blocker"), outputFileMode); err != nil {
+	if err := os.WriteFile(filepath.Join(outRoot, "sub"), []byte("blocker"), ownerOnlyMode); err != nil {
 		t.Fatalf("setup: WriteFile(blocker): %v", err)
 	}
 
@@ -808,7 +808,7 @@ func stageBudgetRefusedBundle(t *testing.T, path string, analysis *convert.Analy
 			" framing changed, so this fixture no longer produces a budget refusal")
 	}
 	patched := bytes.Replace(pfx, encoded2048, []byte{0x02, 0x02, 0x7f, 0xff}, 1)
-	if err := os.WriteFile(path, patched, outputFileMode); err != nil {
+	if err := os.WriteFile(path, patched, ownerOnlyMode); err != nil {
 		t.Fatalf("setup: WriteFile: %v", err)
 	}
 }
@@ -819,7 +819,7 @@ func stageBudgetRefusedBundle(t *testing.T, path string, analysis *convert.Analy
 // TestStoreInspect_regenerates_an_oversized_prior uses.
 func stageOversizedBundle(t *testing.T, path string) {
 	t.Helper()
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, outputFileMode)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, ownerOnlyMode)
 	if err != nil {
 		t.Fatalf("setup: OpenFile: %v", err)
 	}
@@ -829,7 +829,7 @@ func stageOversizedBundle(t *testing.T, path string) {
 	if err := f.Close(); err != nil {
 		t.Fatalf("setup: Close: %v", err)
 	}
-	if err := os.Chmod(path, outputFileMode); err != nil {
+	if err := os.Chmod(path, ownerOnlyMode); err != nil {
 		t.Fatalf("setup: Chmod: %v", err)
 	}
 }
@@ -905,7 +905,7 @@ func TestScannerRun_partialArtifactPublicationFailsTheSource(t *testing.T) {
 	certPEM, keyPEM := testcerts.GenerateSelfSignedCert(t, "partial-publication.example.com", "ecdsa")
 	writePair(t, certsRoot, "site", certPEM, keyPEM)
 	staleKey := bytes.Repeat([]byte{'x'}, len(keyPEM))
-	if err := os.WriteFile(filepath.Join(outRoot, "site.key"), staleKey, outputFileMode); err != nil {
+	if err := os.WriteFile(filepath.Join(outRoot, "site.key"), staleKey, ownerOnlyMode); err != nil {
 		t.Fatalf("setup: write prior key artifact: %v", err)
 	}
 

@@ -58,13 +58,25 @@ An output whose input sits behind an unreadable folder or an unresolvable symlin
 
 ## File modes
 
-cert-converter writes every file in `/output`, the ownership record included, at mode `0600`, with the access-control entries it would inherit dropped where the filesystem allows. It reads each file's reach, who besides its owner can open it, access-control entries included:
+cert-converter writes every file in `/output`, the ownership record included, at the mode `OUTPUT_FILE_MODE` names, with the access-control entries it would inherit dropped where the filesystem allows:
+
+| `OUTPUT_FILE_MODE` | Who can read the files |
+| --- | --- |
+| `0600` | Only the owner, the user in `user:`. This is the default. |
+| `0640` | The owner and the files' group. |
+
+- A file's group is the group in `user:`, or the folder's group when the folder has the setgid bit.
+- Under `0640`, the files' own group is what the mode allows, so the check below reports only access beyond it.
+- Any other value, another spelling of the same number included, logs `unknown OUTPUT_FILE_MODE, using the default` and keeps `0600`.
+- A new mode applies to each file the next time cert-converter writes it, such as after a renewal. To apply it at once, set the files to the new mode yourself, or remove them so the next scan writes them again.
+
+cert-converter reads each file's reach, who besides its owner can open it, access-control entries included:
 
 - at each write, from the file it just wrote;
 - at each scan, from every file of its shape it finds in `/output` and does not write again, an orphan the lifecycle keeps included, opened without following a link. A file the container's user does not own is not cert-converter's: someone with write access to the folder replaced it, so its reach is not reported, and its content is still checked like any other;
 - at the start, before the first scan, from the write probe: what a new file at the `/output` root would get. The first scan that runs to the end replaces that prediction with its own readings.
 
-A scan that lists the whole of `/output` drops the reading of a file it no longer finds. When any file reads wider than owner-only, or its reach cannot be shown, cert-converter logs one standing WARN, `a file cert-converter wrote in /output is not shown owner-only`, with `condition=data_reach_wide`, the widest `grant`, that file's `reach`, the number of such `files` and the `first` one, relative to `/output`. Until a scan has listed the whole of `/output`, the probe's prediction counts too: while it is the widest reading, `grant` and `reach` are the probe's and there is no `first`. It is logged again when the grant changes, at Debug while it holds, and a `standing condition cleared` record follows once every file reads owner-only or is gone. Each file's reading is logged at Debug. A scan that cannot read a file keeps its last reading. cert-converter never changes the mode of a file it finds, and a file it writes again, for example after a renewal, lands at `0600`.
+A scan that lists the whole of `/output` drops the reading of a file it no longer finds. When any file reads wider than its mode allows, or its reach cannot be shown, cert-converter logs one standing WARN, `a file cert-converter wrote in /output is not shown owner-only`, with `condition=data_reach_wide`. It carries the widest `grant` beyond what the mode allows, that file's whole `reach`, the number of such `files` and the `first` one, relative to `/output`. Until a scan has listed the whole of `/output`, the probe's prediction counts too: while it is the widest reading, `grant` and `reach` are the probe's and there is no `first`. It is logged again when the grant changes, at Debug while it holds, and a `standing condition cleared` record follows once every file reads within its mode or is gone. Each file's reading is logged at Debug. A scan that cannot read a file keeps its last reading. cert-converter never changes the mode of a file it finds, and a file it writes again, for example after a renewal, lands at the configured mode.
 
 Folders below `/output` are part of what is delivered, and their access is yours. A link at any of them is still refused, because a link could move where a private key is written.
 

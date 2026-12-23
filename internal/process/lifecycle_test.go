@@ -981,7 +981,7 @@ func TestStoreInspect_treats_an_undecodable_prior_as_stale(t *testing.T) {
 		{"a truncated bundle", "truncated.pfx", full[:len(full)/2]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := os.WriteFile(filepath.Join(dir, tc.rel), tc.content, outputFileMode); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, tc.rel), tc.content, ownerOnlyMode); err != nil {
 				t.Fatalf("setup: WriteFile: %v", err)
 			}
 			logs := captureLogs(t)
@@ -1103,7 +1103,7 @@ func TestScannerRun_a_stale_bundle_with_a_lax_mode_is_a_conversion_failure(t *te
 	if err := os.WriteFile(keyPath, renewedKeyPEM, 0o600); err != nil {
 		t.Fatalf("setup: rewrite key: %v", err)
 	}
-	// Laxer than outputFileMode, so the mode fact is set as well as the content fact: the
+	// Laxer than ownerOnlyMode, so the mode fact is set as well as the content fact: the
 	// point of this case is that the stale content still decides the outcome.
 	if err := os.Chmod(pfxPath, 0o644); err != nil {
 		t.Fatalf("setup: Chmod: %v", err)

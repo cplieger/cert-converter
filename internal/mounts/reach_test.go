@@ -37,7 +37,7 @@ func TestVerify_refuses_a_link_at_the_output_path(t *testing.T) {
 	t.Cleanup(func() { probeOutputWritable = prev })
 	logs := capture.Default(t)
 
-	reach, refusals := Verify(t.Context(), Paths{Input: t.TempDir(), Output: link})
+	reach, refusals := Verify(t.Context(), Paths{Input: t.TempDir(), Output: link}, 0o600)
 	if reach != nil || len(refusals) != 1 {
 		t.Fatalf("Verify(output a link) = %v, %d refusals; want nil and 1", reach, len(refusals))
 	}
@@ -55,7 +55,7 @@ func TestVerify_refuses_a_link_at_the_output_path(t *testing.T) {
 		t.Errorf("the write probe ran %d times, want none: a refused /output is never probed", probes)
 	}
 
-	if _, refusals := Verify(t.Context(), Paths{Input: link, Output: t.TempDir()}); len(refusals) != 0 || probes != 1 {
+	if _, refusals := Verify(t.Context(), Paths{Input: link, Output: t.TempDir()}, 0o600); len(refusals) != 0 || probes != 1 {
 		t.Errorf("Verify(input a link to a directory) returned %d refusals and ran %d probes, want none and 1: /input follows a link", len(refusals), probes)
 	}
 }
@@ -82,7 +82,7 @@ func TestVerify_refuses_a_mount_path_replaced_before_the_open(t *testing.T) {
 			t.Cleanup(func() { openMountRoot = prev })
 			logs := capture.Default(t)
 
-			reach, refusals := Verify(t.Context(), dirs)
+			reach, refusals := Verify(t.Context(), dirs, 0o600)
 			if reach != nil || len(refusals) != 1 {
 				t.Fatalf("Verify(%s replaced) = %v, %d refusals; want nil and 1", role, reach, len(refusals))
 			}
@@ -107,12 +107,50 @@ func TestVerify_returns_the_probe_reach(t *testing.T) {
 	t.Cleanup(func() { probeOutputWritable = prev })
 	logs := capture.Default(t)
 
-	reach, refusals := Verify(t.Context(), Paths{Input: t.TempDir(), Output: dir})
+	reach, refusals := Verify(t.Context(), Paths{Input: t.TempDir(), Output: dir}, 0o600)
 	if len(refusals) != 0 || reach != want {
 		t.Fatalf("Verify = %v, %d refusals; want the probe's reach %v and none", reach, len(refusals), want)
 	}
 	if logs.Len() != 0 {
 		t.Errorf("Verify logged %v, want nothing: the probe's reach is the caller's to report", logs.Messages())
+	}
+}
+
+// TestVerify_probes_at_the_mode_it_is_given pins that Verify hands its mode to
+// the start probe: the options the probe receives, replayed through a real
+// write, leave a file at that mode.
+// Serial (no t.Parallel): it swaps the probe seam.
+func TestVerify_probes_at_the_mode_it_is_given(t *testing.T) {
+	for _, mode := range []os.FileMode{0o600, 0o640} {
+		t.Run(mode.String(), func(t *testing.T) {
+			dir := t.TempDir()
+			var got []filesafe.WriteOption
+			prev := probeOutputWritable
+			probeOutputWritable = func(_ context.Context, _ *os.Root, _ string, opts ...filesafe.WriteOption) (filesafe.ProbeResult, error) {
+				got = opts
+				return filesafe.ProbeResult{Dir: dir}, nil
+			}
+			t.Cleanup(func() { probeOutputWritable = prev })
+
+			if _, refusals := Verify(t.Context(), Paths{Input: t.TempDir(), Output: dir}, mode); len(refusals) != 0 {
+				t.Fatalf("Verify returned %d refusals, want none", len(refusals))
+			}
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = root.Close() })
+			if _, err := filesafe.WriteFileInRoot(t.Context(), root, "replay", []byte("x"), got...); err != nil {
+				t.Fatalf("Setup: WriteFileInRoot(replay) with the probe's options: %v", err)
+			}
+			info, err := root.Stat("replay")
+			if err != nil {
+				t.Fatalf("Setup: Stat(replay): %v", err)
+			}
+			if perm := info.Mode().Perm(); perm != mode {
+				t.Errorf("Verify(%v) probed with options that write mode %v, want %v", mode, perm, mode)
+			}
+		})
 	}
 }
 
@@ -130,7 +168,7 @@ func TestVerify_reports_no_probe_outcome_after_a_stop(t *testing.T) {
 	t.Cleanup(func() { probeOutputWritable = prev })
 	logs := capture.Default(t)
 
-	if _, refusals := Verify(ctx, Paths{Input: t.TempDir(), Output: dir}); len(refusals) != 0 {
+	if _, refusals := Verify(ctx, Paths{Input: t.TempDir(), Output: dir}, 0o600); len(refusals) != 0 {
 		t.Fatalf("Verify returned %d refusals, want none", len(refusals))
 	}
 	if n := logs.CountLevel(slog.LevelWarn, wantOutputNotWritableMsg); n != 0 {

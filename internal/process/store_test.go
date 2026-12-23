@@ -23,6 +23,9 @@ import (
 // closing the root when the test ends. The mirror of newInputSource: the four-line
 // open/check/close/construct preamble is otherwise spelled once per test, in two
 // different shapes.
+// ownerOnlyMode is the mode a scan writes every file at by default.
+var ownerOnlyMode = outputpolicy.DefaultFileMode().Perm()
+
 func newOutputStore(t *testing.T, dir string) *store {
 	t.Helper()
 	root, err := os.OpenRoot(dir)
@@ -187,8 +190,8 @@ func TestStoreWrite_creates_the_parent_directory(t *testing.T) {
 		t.Fatalf("stat written pfx: %v", err)
 	}
 	// A PFX carries a private key, so the mode is part of the contract.
-	if perm := info.Mode().Perm(); perm != outputFileMode {
-		t.Errorf("written mode = %o, want %o", perm, outputFileMode)
+	if perm := info.Mode().Perm(); perm != ownerOnlyMode {
+		t.Errorf("written mode = %o, want %o", perm, ownerOnlyMode)
 	}
 }
 
@@ -612,7 +615,7 @@ func TestStoreWrite_refuses_a_bundle_whose_parent_is_an_in_root_symlink(t *testi
 	}
 	victim := filepath.Join(victimDir, "cert.pfx")
 	const victimBytes = "the sibling domain's bundle"
-	if err := os.WriteFile(victim, []byte(victimBytes), outputFileMode); err != nil {
+	if err := os.WriteFile(victim, []byte(victimBytes), ownerOnlyMode); err != nil {
 		t.Fatalf("setup: WriteFile: %v", err)
 	}
 	// Read back rather than assumed: some filesystems force modes, so what matters here
@@ -785,7 +788,7 @@ func TestScannerRun_reports_but_does_not_rewrite_a_content_current_bundle_whose_
 // a write it was performing anyway.
 //
 // A renewed certificate over a bundle the operator left at 0644 is replaced because its
-// CONTENT is stale, and the atomic replacement lands a fresh inode at outputFileMode for free
+// CONTENT is stale, and the atomic replacement lands a fresh inode at ownerOnlyMode for free
 // (store.write's filesafe.WithMode). So the mode a real deployment carries is corrected
 // on its next renewal, with no write that exists only to change permissions -- exactly what
 // certbot's own key renewal does. Its converse is the test above: a bundle whose
@@ -842,9 +845,9 @@ func TestScannerRun_a_write_for_its_own_reasons_installs_the_policy_mode(t *test
 		t.Error("Run(renewed cert) kept the same inode, want a replacement: the mode arrives with the fresh" +
 			" inode, never from a chmod on the operator's file")
 	}
-	if perm := afterInfo.Mode().Perm(); perm != outputFileMode {
+	if perm := afterInfo.Mode().Perm(); perm != ownerOnlyMode {
 		t.Errorf("Run(renewed cert over mode %v) left mode %v, want %v: a write for the bundle's own reasons"+
-			" installs the policy mode outright", found, perm, outputFileMode)
+			" installs the policy mode outright", found, perm, ownerOnlyMode)
 	}
 }
 
@@ -854,7 +857,7 @@ func TestScannerRun_a_write_for_its_own_reasons_installs_the_policy_mode(t *test
 //
 // That refusal is a CONTENT fact and not a mode one. The app cannot compare bytes it cannot
 // read, so the bundle is contentUnverified and is rewritten for the same reason an
-// oversized or undecodable prior is -- and the replacement lands at outputFileMode, which is
+// oversized or undecodable prior is -- and the replacement lands at ownerOnlyMode, which is
 // the only way this app ever corrects a mode. The report-only shape above must not be read
 // as "a lax mode is never rewritten": that would be a real regression here, stranding the
 // operator with a bundle nothing can open and no write to replace it.
