@@ -74,16 +74,11 @@ func TestParseFallbackInterval_permitted_cadence_and_padding_invariant(t *testin
 }
 
 // TestParseFallbackInterval_scales_linearly_with_the_configured_hours anchors the
-// derived cadence to the configured NUMBER across the whole accepted range, which
-// the invariant property above cannot: that property accepts ANY whole-hour value,
-// so a parse that rounded to a coarser step, floored, or drifted by an hour would
-// satisfy it everywhere except the three values the table happens to name ("1",
-// "12", "87600").
-//
-// The unit comes from parseFallbackInterval("1") rather than being written as
-// time.Hour, so this property tests linearity in the configured number instead of
-// restating the conversion it is checking; TestParseFallbackInterval pins the
-// one-hour anchor itself.
+// derived cadence to the configured number across the whole accepted range: the
+// invariant property above accepts any whole-hour value, so a parse that rounded,
+// floored or drifted by an hour would pass it. The unit comes from
+// parseFallbackInterval("1"), so this tests linearity instead of restating the
+// conversion; TestParseFallbackInterval pins the one-hour anchor itself.
 func TestParseFallbackInterval_scales_linearly_with_the_configured_hours(t *testing.T) {
 	unit, unitRepair := parseFallbackInterval("1")
 	if unitRepair != fallbackAccepted || unit <= 0 {
@@ -123,17 +118,17 @@ func TestParseFallbackInterval_clamps_every_value_above_the_ceiling(t *testing.T
 	})
 }
 
-// TestLoad_password_blankness_matches_the_visible_content pins the one blank
-// rule at the app's boundary: a PFX_PASSWORD_FILE value with no rune outside
-// White_Space and Default_Ignorable_Code_Point is refused as blank by envx, one
-// holding NUL or a rune outside the BMP is refused as unencodable, and any other
-// value is the configured password, minus at most one trailing line ending. The
-// pools are drawn explicitly because arbitrary text almost never yields a value
-// made only of blank runes; the file channel carries NUL, which an environment
-// variable cannot. Serial: it mutates env.
-func TestLoad_password_blankness_matches_the_visible_content(t *testing.T) {
+// TestLoad_password_file_outcome_follows_the_blank_rule pins the one blank rule
+// at the app's boundary: a PFX_PASSWORD_FILE value with no rune outside
+// White_Space and Default_Ignorable_Code_Point is refused as blank by envx, a
+// nonblank one holding NUL or a rune outside the BMP is refused as unencodable,
+// and any other value is the configured password, minus at most one trailing
+// line ending. Each refusal carries its own sentinel only. The pools are drawn
+// explicitly because arbitrary text almost never yields a blank value, and the
+// file channel carries NUL, which an environment variable cannot. Serial.
+func TestLoad_password_file_outcome_follows_the_blank_rule(t *testing.T) {
 	blank := []rune{' ', '\t', '\n', '\r', '\u00a0', '\u3000', '\u2028', '\ufeff', '\u200b', '\u00ad', '\u2060', '\u3164', '\U000E01F0'}
-	outsideBlank := []rune{'a', 'Z', '9', '!', '\u00e9', '\u65e5', '\x00', '\ufffd', '\u0600'}
+	outsideBlank := []rune{'a', 'Z', '9', '!', '\u00e9', '\u65e5', '\x00', '\ufffd', '\u0600', '\ufff9', '\ufffa', '\ufffb', '\U000110BD', '\U00013430'}
 	path := filepath.Join(t.TempDir(), "pfx-password")
 	unsetEnv(t, "PFX_PASSWORD")
 	t.Setenv("PFX_PASSWORD_FILE", path)
@@ -146,12 +141,12 @@ func TestLoad_password_blankness_matches_the_visible_content(t *testing.T) {
 		cfg, err := Load()
 		switch {
 		case !hasOutside:
-			if !errors.Is(err, errEmptyPassword) || !errors.Is(err, envx.ErrBlankSecret) {
-				fatalf("Load(PFX_PASSWORD_FILE=%q) = %v, want errEmptyPassword carrying envx.ErrBlankSecret: no rune is outside the blank class", content, err)
+			if !errors.Is(err, errEmptyPassword) || !errors.Is(err, envx.ErrBlankSecret) || errors.Is(err, errUnencodablePassword) {
+				fatalf("Load(PFX_PASSWORD_FILE=%q) = %v, want errEmptyPassword carrying envx.ErrBlankSecret alone: no rune is outside the blank class", content, err)
 			}
 		case strings.ContainsFunc(content, func(r rune) bool { return r == 0 || r > 0xFFFF }):
-			if !errors.Is(err, errUnencodablePassword) {
-				fatalf("Load(PFX_PASSWORD_FILE=%q) = %v, want errUnencodablePassword: PKCS#12 carries neither NUL nor a rune outside the BMP", content, err)
+			if !errors.Is(err, errUnencodablePassword) || errors.Is(err, errEmptyPassword) || errors.Is(err, envx.ErrBlankSecret) {
+				fatalf("Load(PFX_PASSWORD_FILE=%q) = %v, want errUnencodablePassword alone: the value is not blank, and PKCS#12 carries neither NUL nor a rune outside the BMP", content, err)
 			}
 		default:
 			want := content

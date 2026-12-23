@@ -242,11 +242,13 @@ func TestLoad_wiresInputBundlePassword(t *testing.T) {
 	}{
 		{name: "unset leaves bundle input disabled"},
 		{name: "environment value is verbatim", env: " input secret ", want: " input secret ", wantReady: true},
-		// U+0600 is a Prepended_Concatenation_Mark, which
-		// Default_Ignorable_Code_Point leaves out, so each of these is a password.
-		{name: "a visible format character alone is kept", env: "\u0600", want: "\u0600", wantReady: true},
-		{name: "a visible format character alone in the file is kept", fileBytes: []byte("\u0600"), want: "\u0600", wantReady: true},
-		{name: "a visible format character beside a Hangul filler is kept", env: "\u0600\u3164", want: "\u0600\u3164", wantReady: true},
+		// Default_Ignorable_Code_Point leaves out U+0600 and U+FFF9 to U+FFFB, so
+		// each of these is a password.
+		{name: "U+0600 alone is kept", env: "\u0600", want: "\u0600", wantReady: true},
+		{name: "U+0600 alone in the file is kept", fileBytes: []byte("\u0600"), want: "\u0600", wantReady: true},
+		{name: "U+0600 beside a Hangul filler is kept", env: "\u0600\u3164", want: "\u0600\u3164", wantReady: true},
+		{name: "U+FFF9 to U+FFFB are kept", env: "\ufff9\ufffa\ufffb", want: "\ufff9\ufffa\ufffb", wantReady: true},
+		{name: "U+FFF9 to U+FFFB in the file are kept", fileBytes: []byte("\ufff9\ufffa\ufffb"), want: "\ufff9\ufffa\ufffb", wantReady: true},
 		{name: "file wins and loses one trailing newline", env: "ignored", fileBytes: []byte("from-file\n"), want: "from-file", wantReady: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -292,8 +294,10 @@ func TestLoad_refusesUnusableInputBundlePassword(t *testing.T) {
 		{name: "missing secret file", env: absent, file: filepath.Join(t.TempDir(), "absent"), cause: envx.ErrSecretFileUnreadable},
 		{name: "empty environment password", env: "", cause: errEmptyInputPassword, envxBlank: true},
 		{name: "blank environment password", env: " \t", cause: errEmptyInputPassword, envxBlank: true},
-		{name: "supplementary invisible-only environment password", env: "\U000E01F0", cause: errEmptyInputPassword, envxBlank: true},
+		{name: "supplementary default-ignorable environment password", env: "\U000E01F0", cause: errEmptyInputPassword, envxBlank: true},
 		{name: "unencodable environment password", env: "supplementary \U0001F600", cause: errUnencodablePassword},
+		{name: "U+110BD environment password", env: "\U000110BD", cause: errUnencodablePassword},
+		{name: "U+13430 environment password", env: "\U00013430", cause: errUnencodablePassword},
 	} {
 		for _, optout := range []string{absent, "true"} {
 			t.Run(tc.name+", PFX_ALLOW_EMPTY_PASSWORD "+optout, func(t *testing.T) {
@@ -377,8 +381,8 @@ func TestLoad_empty_input_password_remedy_names_the_channel_that_supplied_it(t *
 		{"empty env", "", "", "", wantInputEnvRemedy},
 		{"blank env", " \t", "", "", wantInputEnvRemedy},
 		{"blank file", absent, "input-password", "\n", wantInputFileRemedy},
-		{"format-only file", absent, "input-password", "\ufeff", wantInputFileRemedy},
-		{"invisible-only file", absent, "input-password", "\u3164", wantInputFileRemedy},
+		{"BOM file", absent, "input-password", "\ufeff", wantInputFileRemedy},
+		{"Hangul filler file", absent, "input-password", "\u3164", wantInputFileRemedy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateFormatConfig(t)
@@ -404,9 +408,9 @@ func TestLoad_empty_input_password_remedy_names_the_channel_that_supplied_it(t *
 	}
 }
 
-// TestLoad_blankInputPasswordFileErrorKeepsTheFileCause pins that the refusal of a
-// blank mounted secret still carries envx's file error, which is what names the
-// file the operator has to fix.
+// TestLoad_blankInputPasswordFileErrorKeepsTheFileCause pins that the refusal of
+// a blank mounted secret carries envx's ErrBlankSecret and names
+// INPUT_PFX_PASSWORD_FILE, the variable the operator has to fix, never the path.
 func TestLoad_blankInputPasswordFileErrorKeepsTheFileCause(t *testing.T) {
 	isolateFormatConfig(t)
 	file := filepath.Join(t.TempDir(), "input-password")
@@ -416,8 +420,14 @@ func TestLoad_blankInputPasswordFileErrorKeepsTheFileCause(t *testing.T) {
 	t.Setenv("INPUT_PFX_PASSWORD_FILE", file)
 
 	_, err := Load()
-	if !errors.Is(err, envx.ErrBlankSecret) {
-		t.Errorf("Load(blank INPUT_PFX_PASSWORD_FILE) = %v, want errors.Is(..., envx.ErrBlankSecret)", err)
+	if !errors.Is(err, errEmptyInputPassword) || !errors.Is(err, envx.ErrBlankSecret) {
+		t.Fatalf("Load(blank INPUT_PFX_PASSWORD_FILE) = %v, want errEmptyInputPassword carrying envx.ErrBlankSecret", err)
+	}
+	if !strings.Contains(err.Error(), "from INPUT_PFX_PASSWORD_FILE") {
+		t.Errorf("Load(blank INPUT_PFX_PASSWORD_FILE) error = %q, want it to name INPUT_PFX_PASSWORD_FILE", err)
+	}
+	if strings.Contains(err.Error(), file) {
+		t.Errorf("Load(blank INPUT_PFX_PASSWORD_FILE) error = %q, names the secret file path %q", err, file)
 	}
 }
 
@@ -536,10 +546,11 @@ func TestLoad_refusedInputPasswordFileNeverFallsBack(t *testing.T) {
 		cause         error
 	}{
 		{"blank file", "\n", errEmptyInputPassword},
-		{"format-only file", "\ufeff", errEmptyInputPassword},
-		{"invisible-only file", "\u3164", errEmptyInputPassword},
-		{"supplementary invisible-only file", "\U000E01F0", errEmptyInputPassword},
+		{"BOM file", "\ufeff", errEmptyInputPassword},
+		{"Hangul filler file", "\u3164", errEmptyInputPassword},
+		{"supplementary default-ignorable file", "\U000E01F0", errEmptyInputPassword},
 		{"unencodable file", "pw-\U0001F600", errUnencodablePassword},
+		{"supplementary format character file", "\U00013430", errUnencodablePassword},
 	} {
 		// The output opt-out never applies to input, so each file is refused
 		// with it set too, and then with PFX_PASSWORD unset, so the output

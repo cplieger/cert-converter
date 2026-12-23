@@ -369,7 +369,7 @@ func messageIndex(t *testing.T, logs *capture.Recorder, sub string) int {
 // chooses deliberately: the WARN for an unset password under the opt-out is
 // emitted after the lifecycle, encoder, fallback and scan-ceiling diagnostics, so the records
 // explaining the rest of the configuration are not buried beneath it. Nothing
-// else pins the order, so moving the call back beside the classification that
+// else pins the order, so moving the call next to the status decision that
 // feeds it would silently reshuffle every startup log with the suite still green.
 // Serial: it swaps slog.Default().
 func TestLoad_emits_the_empty_password_warning_last(t *testing.T) {
@@ -461,14 +461,13 @@ func rejectBlankPointerFallbackWarn(t *testing.T, logs *capture.Recorder, fileKe
 	}
 }
 
-// TestLoad_blank_password_reports_only_the_blank_warning pins how a PFX_PASSWORD
-// with no visible character starts under the opt-out: envx refuses it as
-// ErrBlankSecret, and the opt-out lets it through as an empty password, so
-// generated PFX files carry the empty password, not the whitespace. One WARN says
-// so and names the variable to fix. The value-shape WARN (padding) and the
-// generic empty-password WARN stay silent: the first would tell the operator to
-// trim a password that is not used, and the second repeats the report. Serial:
-// it swaps slog.Default().
+// TestLoad_blank_password_reports_only_the_blank_warning pins how a blank
+// PFX_PASSWORD starts under the opt-out: envx refuses it as ErrBlankSecret, and
+// the opt-out lets it through as the empty password, so generated PFX files
+// carry the empty password, not the blank value. One WARN says so and names the
+// variable to fix. The padding WARN and the generic empty-password WARN stay
+// silent: the first would tell the operator to trim a password that is not
+// used, and the second repeats the report. Serial: it swaps slog.Default().
 func TestLoad_blank_password_reports_only_the_blank_warning(t *testing.T) {
 	for _, password := range []string{" ", "\t\n ", "\u00a0", "\ufeff"} {
 		t.Run(strconv.Quote(password), func(t *testing.T) {
@@ -507,19 +506,13 @@ func TestLoad_blank_password_reports_only_the_blank_warning(t *testing.T) {
 }
 
 // TestLoad_warns_when_the_fallback_rescan_is_disabled pins the startup WARN for
-// the FALLBACK_SCAN_HOURS opt-out. The tradeoff it names is now a LATENCY one: the
-// watcher keeps a reconciliation floor and a health-marker deadline in every
-// configuration, so what the operator gives up is recovery on their own cadence, not
-// the app's ability to notice that it has stopped working. The record must say that
-// much, or an operator reads the old "converting nothing while reporting healthy"
-// wording and either panics or ignores the line.
-//
-// It must fire ONLY for the explicit opt-out. An empty, whitespace-only, or
-// invalid value falls back to the 6h default, which is supervised and must stay
-// silent: warning there would train an operator to ignore the line that matters.
-// The interval is asserted alongside the warning so the two cannot drift apart.
-// slog.Default is process-global, so this test must not run in parallel with
-// anything that logs.
+// the FALLBACK_SCAN_HOURS opt-out, which names a latency tradeoff: the watcher
+// keeps a reconciliation floor and a health-marker deadline in every
+// configuration, so the operator gives up recovery on their own cadence only.
+// It fires only for the explicit opt-out; an empty, whitespace-only or invalid
+// value falls back to the supervised 6h default and stays silent. The interval
+// is asserted beside the warning so the two cannot drift. Serial: it swaps
+// slog.Default().
 func TestLoad_warns_when_the_fallback_rescan_is_disabled(t *testing.T) {
 	// Matches only the opt-out WARN: the repair diagnostics read "invalid
 	// FALLBACK_SCAN_HOURS, ..." and "FALLBACK_SCAN_HOURS too large, ...".
@@ -599,16 +592,12 @@ func TestLoad_warns_when_the_fallback_rescan_is_disabled(t *testing.T) {
 	}
 }
 
-// TestLoad_password_file_is_verbatim_and_takes_precedence_over_env pins BOTH halves
-// of the mounted-secret contract as envx v1.5.0 defines it: the file still wins over
-// PFX_PASSWORD, and the value it delivers is the file's bytes VERBATIM apart from at
-// most ONE trailing line ending. Edge spaces and tabs, a second trailing newline and a
-// leading newline are content, because whitespace an operator put in a secret is part
-// of the credential and trimming it turns a valid password into a subtly wrong one.
-// envx used to run TrimSpace over the file's content, which is why this test used to
-// expect a trimmed value: rewriting the secret on the way in protects every generated
-// .pfx with a password nobody configured, encoding succeeds either way, and health
-// never notices.
+// TestLoad_password_file_is_verbatim_and_takes_precedence_over_env pins both
+// halves of the mounted-secret contract: the file wins over PFX_PASSWORD, and
+// its value is the file's bytes apart from at most one trailing line ending.
+// Edge spaces and tabs, a second trailing newline and a leading newline are
+// content: trimming them would protect every generated .pfx with a password
+// nobody configured, while encoding and health stay green.
 func TestLoad_password_file_is_verbatim_and_takes_precedence_over_env(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -663,13 +652,10 @@ func TestLoad_unreadable_password_file_fails_loudly(t *testing.T) {
 			// Built by concatenation: filepath.Join would clean the ".." away.
 			return dir + "/sub/../pfx"
 		}},
-		// Deliberately NOT pinned here: which NON-traversing spellings envx
-		// refuses (a "pfx..v2" filename, say). That is envx's acceptance set,
-		// not this app's contract — envx documented its substring test as
-		// over-broad pending analysis, and narrowing it to a ".." COMPONENT
-		// rule must not read as a cert-converter regression. What this app
-		// depends on is the case above: a path that actually traverses is a
-		// hard startup failure the opt-out cannot rescue.
+		// Which non-traversing spellings envx refuses (a "pfx..v2" filename,
+		// say) is envx's acceptance set, not this app's contract, so it is not
+		// pinned here. This app depends on the case above: a path that
+		// traverses is a startup failure the opt-out cannot rescue.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PFX_PASSWORD", "from-env")
@@ -722,16 +708,12 @@ func TestLoad_empty_password_optout_requires_literal_true(t *testing.T) {
 	}
 }
 
-// TestLoad_password_status_agrees_with_its_warning pins the startup
-// password-status decision where it now lives: the Config.PasswordStatus main
-// reports and the WARN branch must agree, and a real password must produce no
-// password-quality warning (the value is a secret, so nothing about it is
-// logged beyond the non-secret status). Load emits other startup records --
-// including the padded-value whitespace WARN -- so the assertion is scoped to
-// the "PFX_PASSWORD is ..." family rather than to total silence. Moved here
-// from main_test.go with Load as the entry point, so the warning and the status
-// stay pinned in the package that owns both. No t.Parallel: it mutates env and
-// slog.Default.
+// TestLoad_password_status_agrees_with_its_warning pins that the
+// Config.PasswordStatus main reports and the "PFX_PASSWORD is ..." WARN agree,
+// and that a real password draws no such WARN (the value is a secret, so only
+// its status is logged). Load emits other startup records, the padding WARN
+// included, so the assertion covers that family only. Serial: it mutates env
+// and slog.Default.
 func TestLoad_password_status_agrees_with_its_warning(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -740,8 +722,8 @@ func TestLoad_password_status_agrees_with_its_warning(t *testing.T) {
 		wantWarnSub string
 	}{
 		{"unset reports empty", absent, passwordEmpty, "PFX_PASSWORD is empty"},
-		// envx refuses a set value with no visible character, the empty string
-		// included, and the opt-out lets it through as the empty password.
+		// envx refuses a set value that is blank, the empty string included,
+		// and the opt-out lets it through as the empty password.
 		{"empty is blank, so empty", "", passwordEmpty, "PFX_PASSWORD is blank"},
 		{"single space is blank, so empty", " ", passwordEmpty, "PFX_PASSWORD is blank"},
 		{"tab and newline are blank, so empty", "\t\n ", passwordEmpty, "PFX_PASSWORD is blank"},
@@ -899,13 +881,9 @@ func TestLoad_env_password_logs_no_secret_source(t *testing.T) {
 	if n := logs.Count("PFX password configured"); n != 0 {
 		t.Errorf("Load() logged %v, want no secret-source record when PFX_PASSWORD_FILE is unset", logs.Messages())
 	}
-	// The pre-capture form scanned the whole rendered line, so it also caught the
-	// env var leaking as an ATTR (key or value) under ANY message, not just the
-	// one that happens to carry it today; Count sees messages only. Walk every
-	// captured record end to end to keep that strictly stronger guard on the
-	// password VALUE: the sibling PFX_PASSWORD_FILE test guards its secret value,
-	// and a future diagnostic that logged the env-sourced password would otherwise
-	// keep this test green. With PFX_PASSWORD_FILE unset, no record names it either.
+	// Count reads messages only, so walk every captured record end to end: the
+	// password must not appear in a message, an attribute key or an attribute
+	// value, and with PFX_PASSWORD_FILE unset no record names that variable.
 	for _, r := range logs.Records() {
 		if strings.Contains(r.Message, secretSource) {
 			t.Errorf("Load() named the unset %s in message %q", secretSource, r.Message)
@@ -975,21 +953,13 @@ func TestLoad_unknown_encoder_warns_and_falls_back_to_modern2023(t *testing.T) {
 }
 
 // TestLoad_warns_when_a_legacy_encoder_profile_is_selected pins
-// warnLegacyEncoderProtection. Both legacy profiles produce bundles whose MAC key is
-// derived with ONE HMAC-SHA-1 iteration (go-pkcs12 v0.7.3: LegacyDES and LegacyRC2 set
-// macIterations: 1, Modern2023/Modern2026 set 2048), and the MAC is what verifies a
-// password guess, so this record is the operator's only statement of that state at
-// LOG_LEVEL=warn -- the startup line naming the profile is INFO. The two iteration
-// attrs ARE the actionable content, and an edit that drops or changes either one fails
-// here. A go-pkcs12 bump that moved the library's own macIterations does NOT: both
-// numbers come from internal/convert's profile table (ProtectionOf and
-// ModernMACIterations), which mirrors the library's counts by hand rather than reading
-// them off the encoder, so that guard would have to live in internal/convert, over an
-// encoded bundle's MacData.Iterations. legacyrc2's own remediation is the only place
-// the app names legacydes as the SHA-1-without-RC2 step down, and it is the branch
-// nothing else reaches.
-// slog.Default is process-global, so this test must not run in parallel with anything
-// that logs.
+// warnLegacyEncoderProtection. Both legacy profiles derive the MAC key with one
+// HMAC-SHA-1 iteration, and the MAC is what verifies a password guess, so this
+// WARN is the operator's only statement of that state at LOG_LEVEL=warn. The two
+// iteration attributes are the actionable content; both come from
+// internal/convert's profile table, so a go-pkcs12 change to its own counts is
+// guarded there. legacyrc2's remediation, which names legacydes as the step
+// down, is reached only here. Serial: it swaps slog.Default().
 func TestLoad_warns_when_a_legacy_encoder_profile_is_selected(t *testing.T) {
 	const legacyWarn = "PFX_ENCODER selects a legacy PKCS#12 profile"
 
@@ -1053,13 +1023,9 @@ func TestLoad_warns_when_a_legacy_encoder_profile_is_selected(t *testing.T) {
 	}
 }
 
-// TestCheckPasswordEncodable_refuses_every_unrepresentable_shape pins a DELIBERATE
-// reversal: all three shapes are now a startup REFUSAL rather than a warning that let
-// the container start.
-//
-// Each must be rejected, must name its shape and remediation so an operator can act,
-// and must never put the secret value in the error — the error text reaches the startup
-// log, which every aggregator retains.
+// TestCheckPasswordEncodable_refuses_every_unrepresentable_shape pins that each
+// shape PKCS#12 cannot carry is refused, names its shape and remediation, and
+// keeps the secret out of the error, whose text reaches the startup log.
 func TestCheckPasswordEncodable_refuses_every_unrepresentable_shape(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
@@ -1138,13 +1104,10 @@ func TestCheckPasswordEncodable_accepts_a_usable_password(t *testing.T) {
 	}
 }
 
-// TestLoad_rejects_a_whitespace_only_password pins the other half of the unification:
-// the blank guard now trims, so PFX_PASSWORD=" " — a quoting
-// slip in a compose file or .env — is REFUSED where it previously started and embedded a
-// single space into every generated bundle as the only protection on the private key.
-//
-// The opt-out still works, and it now means the same thing for a blank value as for an
-// absent one.
+// TestLoad_rejects_a_whitespace_only_password pins that PFX_PASSWORD=" ", a
+// quoting slip in a compose file or .env, is refused rather than embedded in
+// every bundle as the only protection on the private key, and that the opt-out
+// treats a blank value as it treats an unset one.
 func TestLoad_rejects_a_whitespace_only_password(t *testing.T) {
 	for _, tc := range []struct {
 		name, password, allowEmpty string
@@ -1229,8 +1192,7 @@ func TestLoad_blank_secret_file_obeys_the_same_optout(t *testing.T) {
 		if cfg.Password.Reveal() != "" {
 			t.Errorf("Password = %q, want empty: a blank file must never silently fall back to PFX_PASSWORD", cfg.Password.Reveal())
 		}
-		// The blank FILE must say so: an INFO "PFX password configured" here
-		// reported a secret that was never configured.
+		// The blank file draws its own WARN, never the configured-secret INFO.
 		if n := logs.CountLevel(slog.LevelWarn, "PFX_PASSWORD_FILE is blank"); n != 1 {
 			t.Errorf("Load(blank file, opt-out) logged %d WARN records naming the blank secret file, want 1 (logs %v)",
 				n, logs.Messages())
@@ -1240,14 +1202,10 @@ func TestLoad_blank_secret_file_obeys_the_same_optout(t *testing.T) {
 		}
 	})
 
-	// The blank-file-plus-opt-out configuration used to emit TWO WARNs for one
-	// condition: the channel-specific blank-file record from logPasswordDelivery,
-	// then the generic empty-password record from warnPasswordStrength, whose
-	// remediation said "point PFX_PASSWORD_FILE at a mounted secret" — the step
-	// the operator had already taken. The generic record is now suppressed when the
-	// channel-specific one will report the same empty password, so the only
-	// instruction names the action that actually helps. The empty-password
-	// condition itself must still surface at WARN.
+	// A blank file under the opt-out draws one WARN, logPasswordDelivery's
+	// blank-file record. warnPasswordStrength's generic record, whose remediation
+	// points PFX_PASSWORD_FILE at a mounted secret the operator already set,
+	// stays silent.
 	t.Run("the only guidance is to write the secret into the mounted file", func(t *testing.T) {
 		unsetEnv(t, "PFX_PASSWORD")
 		t.Setenv("PFX_PASSWORD_FILE", blankFile(t))
@@ -1388,8 +1346,7 @@ func TestLoad_empty_password_remedy_names_the_channel_that_supplied_it(t *testin
 // env channel: PFX_PASSWORD is used verbatim, so the padding is part of the password
 // embedded in every bundle and the WARN is the only signal an operator gets.
 // TestLoad_warns_when_a_mounted_secret_password_is_padded pins the same record on the
-// file channel, which envx v1.5.0 made reachable. Serial: it
-// swaps slog.Default().
+// file channel. Serial: it swaps slog.Default().
 func TestLoad_warns_when_the_env_password_is_padded(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -1420,19 +1377,13 @@ func TestLoad_warns_when_the_env_password_is_padded(t *testing.T) {
 	}
 }
 
-// TestLoad_warns_when_a_mounted_secret_password_is_padded pins the padding WARN on the
-// channel envx v1.5.0 made reachable. The file channel used to run the secret's content
-// through TrimSpace, so a padded PFX_PASSWORD_FILE could not produce a padded password
-// and the WARN was gated on the env channel. It now returns every byte the operator
-// wrote apart from at most one trailing line ending, so a mounted secret an editor left
-// with a leading space or a trailing tab yields a .pfx nobody can open with the secret's
-// visible contents — written, health green, and (before this record) with no diagnostic
-// at all. Restoring the source == envx.SourceEnv gate must fail this test.
-//
-// The quiet cases are what keep it honest: one trailing newline is the line ending every
-// editor and `kubectl create secret --from-file` appends, so a secret that only carries
-// that must NOT warn, or the record fires on every correctly mounted deployment. Serial:
-// it swaps slog.Default().
+// TestLoad_warns_when_a_mounted_secret_password_is_padded pins the padding WARN on
+// the file channel: envx returns every byte of the file apart from at most one
+// trailing line ending, so a mounted secret an editor left with a leading space
+// or a trailing tab yields bundles nobody can open with the secret's visible
+// text, with health green. Gating the WARN on the env channel must fail this
+// test. The quiet cases keep it honest: one trailing LF or CRLF, which editors
+// add, is not padding and must not warn. Serial: it swaps slog.Default().
 func TestLoad_warns_when_a_mounted_secret_password_is_padded(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -1487,13 +1438,11 @@ func TestLoad_warns_when_a_mounted_secret_password_is_padded(t *testing.T) {
 
 // TestLoad_uses_the_env_password_verbatim pins the contract the padding WARN only
 // describes: PFX_PASSWORD is embedded in every bundle exactly as configured,
-// surrounding whitespace included — and since envx v1.5.0 the FILE channel is
-// verbatim too (TestLoad_password_file_is_verbatim_and_takes_precedence_over_env
-// pins that half). Normalising the
-// value on the way into Config keeps the padding WARN -- and every other test in this
-// package -- green while silently protecting every generated .pfx with a password the
-// operator never configured; encoding succeeds either way, so health never notices.
-// Serial: it swaps slog.Default().
+// surrounding whitespace included (the file channel's half is
+// TestLoad_password_file_is_verbatim_and_takes_precedence_over_env). Normalising
+// the value on the way into Config would keep every other test green while
+// protecting each .pfx with a password nobody configured. Serial: it swaps
+// slog.Default().
 func TestLoad_uses_the_env_password_verbatim(t *testing.T) {
 	const padded = "  s3cret\t"
 	t.Setenv("PFX_PASSWORD", padded)
@@ -1663,9 +1612,10 @@ func TestLoad_refused_password_file_never_falls_back_to_PFX_PASSWORD(t *testing.
 		cause         error
 	}{
 		{"blank file", "\n", errEmptyPassword},
-		{"format-only file", "\ufeff", errEmptyPassword},
-		{"invisible-only file", "\u3164", errEmptyPassword},
+		{"BOM file", "\ufeff", errEmptyPassword},
+		{"Hangul filler file", "\u3164", errEmptyPassword},
 		{"unencodable file", "pw-\U0001F600", errUnencodablePassword},
+		{"supplementary format character file", "\U00013430", errUnencodablePassword},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "pfx")
@@ -1804,16 +1754,13 @@ func TestLoad_unencodable_secret_file_names_the_file_channel(t *testing.T) {
 	}
 }
 
-// TestFallbackInterval_agrees_with_the_interval_Load_reports pins the shared
-// source of truth behind the health-marker freshness deadline: main derives the
-// probe's max age from cfg.FallbackInterval, while the `health` subcommand
-// derives it from the exported FallbackInterval() (which exists precisely so the
-// probe need not load a full Config). Both read FALLBACK_SCAN_HOURS through
-// fallbackIntervalFromEnv today, and nothing else notices if one of them stops:
-// the deadline would then describe a cadence the watch loop does not run, either
-// restarting a healthy container or never firing at all. Every parse class is
-// exercised, because a divergence could be introduced in the clamp or repair
-// arms alone. Serial: it mutates the environment and swaps slog.Default().
+// TestFallbackInterval_agrees_with_the_interval_Load_reports pins the one source
+// behind the health-marker freshness deadline: main derives the probe's max age
+// from cfg.FallbackInterval, and the `health` subcommand from FallbackInterval(),
+// which exists so the probe need not load a full Config. A divergence would make
+// the deadline describe a cadence the watch loop does not run, so every parse
+// class is exercised, the clamp and repair arms included. Serial: it mutates the
+// environment and swaps slog.Default().
 func TestFallbackInterval_agrees_with_the_interval_Load_reports(t *testing.T) {
 	for _, raw := range []string{
 		"", "   ", "abc", "-1", "00", "12", "87600", "87601",
@@ -1838,15 +1785,14 @@ func TestFallbackInterval_agrees_with_the_interval_Load_reports(t *testing.T) {
 	}
 }
 
-// TestLoad_refuses_an_invisible_only_password_on_both_channels pins the guard on
-// both channels: a value nobody can see is BLANK, so the PFX_ALLOW_EMPTY_PASSWORD
-// opt-out governs it, and under the opt-out it is the empty password. envx's one
-// rule finds it: only White_Space or Default_Ignorable_Code_Point characters, such
-// as a byte-order mark an editor added, a zero-width space or a Hangul filler. A
-// supplementary one is also unencodable by PKCS#12, but the blank refusal comes
-// first, because its remedy, the opt-out, resolves it. Serial: it mutates env and
-// slog.Default.
-func TestLoad_refuses_an_invisible_only_password_on_both_channels(t *testing.T) {
+// TestLoad_refuses_a_default_ignorable_password_on_both_channels pins the guard on
+// both channels for a value made only of White_Space or Default_Ignorable_Code_Point
+// characters, such as a byte-order mark, a zero-width space or a Hangul filler:
+// envx refuses it as blank, so the PFX_ALLOW_EMPTY_PASSWORD opt-out governs it, and
+// under the opt-out it is the empty password. A supplementary one is also
+// unencodable by PKCS#12, but the blank refusal comes first, because its remedy,
+// the opt-out, resolves it. Serial: it mutates env and slog.Default.
+func TestLoad_refuses_a_default_ignorable_password_on_both_channels(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		password string
@@ -1880,7 +1826,7 @@ func TestLoad_refuses_an_invisible_only_password_on_both_channels(t *testing.T) 
 				cfg, err := Load()
 				if ch.wantErr {
 					if !errors.Is(err, errEmptyPassword) || errors.Is(err, errUnencodablePassword) {
-						t.Fatalf("Load(%s=%q) = %v, want errEmptyPassword: an invisible-only password is blank, so the opt-out must govern it",
+						t.Fatalf("Load(%s=%q) = %v, want errEmptyPassword: a default-ignorable value is blank, so the opt-out must govern it",
 							ch.channel, tc.password, err)
 					}
 					if !errors.Is(err, envx.ErrBlankSecret) {
@@ -1909,13 +1855,13 @@ func TestLoad_refuses_an_invisible_only_password_on_both_channels(t *testing.T) 
 	}
 }
 
-// TestLoad_keeps_a_password_with_a_visible_format_character pins the visible edge
-// of the blank class: U+0600 is a Prepended_Concatenation_Mark, which
-// Default_Ignorable_Code_Point leaves out, so a value of it alone, or beside a
-// Hangul filler, is a real password on both channels, with or without the
-// opt-out. Serial: it mutates env.
-func TestLoad_keeps_a_password_with_a_visible_format_character(t *testing.T) {
-	for _, password := range []string{"\u0600", "\u0600\u3164"} {
+// TestLoad_keeps_a_format_character_password_outside_the_blank_class pins the
+// edge of the blank class: Default_Ignorable_Code_Point leaves out U+0600 (a
+// Prepended_Concatenation_Mark) and U+FFF9 to U+FFFB (interlinear annotation
+// controls), so a value of them alone, or beside a Hangul filler, is a real
+// password on both channels, with or without the opt-out. Serial: it mutates env.
+func TestLoad_keeps_a_format_character_password_outside_the_blank_class(t *testing.T) {
+	for _, password := range []string{"\u0600", "\u0600\u3164", "\ufff9", "\ufffa", "\ufffb", "\ufff9\ufffa\ufffb\u3164"} {
 		for _, channel := range []string{"PFX_PASSWORD", "PFX_PASSWORD_FILE"} {
 			for _, optout := range []string{"", "true"} {
 				t.Run(strconv.QuoteToASCII(password)+" "+channel+" opt-out "+strconv.Quote(optout), func(t *testing.T) {
@@ -1936,17 +1882,43 @@ func TestLoad_keeps_a_password_with_a_visible_format_character(t *testing.T) {
 	}
 }
 
-// paddedPasswordWarn is the message substring of the leading/trailing-whitespace WARN.
-// Named once: three tests key on it (both delivery channels plus the blank-password
-// suppression). Channel-
-// neutral by design — the record fires for a padded PFX_PASSWORD and a padded
-// PFX_PASSWORD_FILE alike, and names which one in its "source" attribute.
+// TestLoad_refuses_a_supplementary_format_password_as_unencodable pins the
+// other edge: U+110BD (a Prepended_Concatenation_Mark) and U+13430 (an Egyptian
+// hieroglyph format control) are outside the blank class and outside the BMP,
+// so a value of either alone meets PKCS#12's encoding refusal on both channels,
+// with or without the opt-out, and never the blank refusal. Serial: it mutates
+// env.
+func TestLoad_refuses_a_supplementary_format_password_as_unencodable(t *testing.T) {
+	for _, password := range []string{"\U000110BD", "\U00013430"} {
+		for _, channel := range []string{"PFX_PASSWORD", "PFX_PASSWORD_FILE"} {
+			for _, optout := range []string{"", "true"} {
+				t.Run(strconv.QuoteToASCII(password)+" "+channel+" opt-out "+strconv.Quote(optout), func(t *testing.T) {
+					setPasswordChannel(t, channel, password)
+					t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", optout)
+
+					_, err := Load()
+					if !errors.Is(err, errUnencodablePassword) || errors.Is(err, errEmptyPassword) || errors.Is(err, envx.ErrBlankSecret) {
+						t.Fatalf("Load(%s=%q, opt-out %q) = %v, want errUnencodablePassword alone: the value is not blank, and PKCS#12 carries no rune outside the BMP",
+							channel, password, optout, err)
+					}
+					if !strings.HasSuffix(err.Error(), "supplied via "+channel) {
+						t.Errorf("Load(%s=%q) = %v, want the refusal to name %s", channel, password, err, channel)
+					}
+				})
+			}
+		}
+	}
+}
+
+// paddedPasswordWarn is the message substring of the leading/trailing-whitespace
+// WARN, which fires for a padded PFX_PASSWORD and a padded PFX_PASSWORD_FILE alike
+// and names the channel in its "source" attribute.
 const paddedPasswordWarn = "the PFX password has leading or trailing whitespace"
 
 // setPasswordChannel configures the PFX password through exactly one delivery
 // channel, so a test can assert that both channels reach the same decision without
-// each case re-deriving the isolation. The file channel writes the supplied bytes
-// verbatim, adding no line ending, so a test reads exactly the value it names.
+// each case re-deriving the isolation. The file channel writes the bytes as given
+// and adds no line ending; envx removes one trailing line ending when it reads.
 func setPasswordChannel(t *testing.T, channel, password string) {
 	t.Helper()
 	switch channel {
@@ -1967,51 +1939,46 @@ func setPasswordChannel(t *testing.T, channel, password string) {
 }
 
 // TestLoad_opt_out_status_and_warnings_describe_each_password pins, under the
-// PFX_ALLOW_EMPTY_PASSWORD opt-out and on both delivery channels, that the status
-// Config reports and the WARN set Load emits describe the same password. The absent
-// records matter as much as the present ones: a blank password must not also produce
-// the generic empty record, an unset one must not produce a blank record, and a
-// configured one must produce none. The guard without the opt-out is pinned by the
-// refusal tests. Serial: it mutates env and slog.Default.
+// PFX_ALLOW_EMPTY_PASSWORD opt-out and on both delivery channels, that the
+// password and status Config reports and the WARN set Load emits describe the
+// same password. The absent records matter as much as the present ones: a blank
+// password must not also produce the generic empty record, an unset one must
+// not produce a blank record, and a configured one only the padding WARN, when
+// padded. Serial: it mutates env and slog.Default.
 func TestLoad_opt_out_status_and_warnings_describe_each_password(t *testing.T) {
 	const (
 		emptyWarn     = "PFX_PASSWORD is empty"
 		blankEnvWarn  = "PFX_PASSWORD is blank"
 		blankFileWarn = "PFX_PASSWORD_FILE is blank"
 	)
-	// Every operator-facing record this test reasons about. Each case names the
+	// Every operator-facing WARN this test reasons about. Each case names the
 	// ones that must appear; every other one must not.
-	all := []string{emptyWarn, blankEnvWarn, blankFileWarn}
+	all := []string{emptyWarn, blankEnvWarn, blankFileWarn, paddedPasswordWarn}
 
 	for _, tc := range []struct {
-		name       string
-		channel    string
-		password   string
-		wantStatus passwordStatus
-		wantWarns  []string
+		name         string
+		channel      string
+		password     string
+		wantPassword string
+		wantStatus   passwordStatus
+		wantWarns    []string
 	}{
-		{"unset", "", "", passwordEmpty, []string{emptyWarn}},
-		// envx refuses a set value made only of White_Space or
-		// Default_Ignorable_Code_Point characters (empty, whitespace, a byte-order
-		// mark, a zero-width space) on either channel, so it arrives as the empty
-		// password: the channel's blank record reports it and the generic
-		// empty-password line is suppressed.
-		{"env empty", "PFX_PASSWORD", "", passwordEmpty, []string{blankEnvWarn}},
-		{"env whitespace-only", "PFX_PASSWORD", " \t", passwordEmpty, []string{blankEnvWarn}},
-		{"env format-only", "PFX_PASSWORD", "\ufeff", passwordEmpty, []string{blankEnvWarn}},
-		// A Hangul filler is default-ignorable, so envx refuses it too.
-		{"env invisible-only", "PFX_PASSWORD", "\u3164", passwordEmpty, []string{blankEnvWarn}},
-		{"env configured", "PFX_PASSWORD", "hunter2", passwordConfigured, nil},
-		{"file empty", "PFX_PASSWORD_FILE", "", passwordEmpty, []string{blankFileWarn}},
-		{"file whitespace-only", "PFX_PASSWORD_FILE", "  \n", passwordEmpty, []string{blankFileWarn}},
-		{"file format-only", "PFX_PASSWORD_FILE", "\u200b", passwordEmpty, []string{blankFileWarn}},
-		{"file invisible-only", "PFX_PASSWORD_FILE", "\u3164", passwordEmpty, []string{blankFileWarn}},
-		{"file configured", "PFX_PASSWORD_FILE", "hunter2", passwordConfigured, nil},
+		{"unset", "", "", "", passwordEmpty, []string{emptyWarn}},
+		{"env empty", "PFX_PASSWORD", "", "", passwordEmpty, []string{blankEnvWarn}},
+		{"env whitespace", "PFX_PASSWORD", " \t", "", passwordEmpty, []string{blankEnvWarn}},
+		{"env BOM", "PFX_PASSWORD", "\ufeff", "", passwordEmpty, []string{blankEnvWarn}},
+		{"env Hangul filler", "PFX_PASSWORD", "\u3164", "", passwordEmpty, []string{blankEnvWarn}},
+		{"env configured", "PFX_PASSWORD", "hunter2", "hunter2", passwordConfigured, nil},
+		{"env padded", "PFX_PASSWORD", " hunter2 ", " hunter2 ", passwordConfigured, []string{paddedPasswordWarn}},
+		{"file empty", "PFX_PASSWORD_FILE", "", "", passwordEmpty, []string{blankFileWarn}},
+		{"file whitespace", "PFX_PASSWORD_FILE", "  \n", "", passwordEmpty, []string{blankFileWarn}},
+		{"file zero-width space", "PFX_PASSWORD_FILE", "\u200b", "", passwordEmpty, []string{blankFileWarn}},
+		{"file Hangul filler", "PFX_PASSWORD_FILE", "\u3164", "", passwordEmpty, []string{blankFileWarn}},
+		{"file configured", "PFX_PASSWORD_FILE", "hunter2\n", "hunter2", passwordConfigured, nil},
+		{"file padded", "PFX_PASSWORD_FILE", "\thunter2\n", "\thunter2", passwordConfigured, []string{paddedPasswordWarn}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setPasswordChannel(t, tc.channel, tc.password)
-			// A blank value of any class only reaches its warning with the opt-out
-			// set; without it Load refuses to start, which the guard tests pin.
 			t.Setenv("PFX_ALLOW_EMPTY_PASSWORD", "true")
 
 			logs := capture.Default(t)
@@ -2023,18 +1990,20 @@ func TestLoad_opt_out_status_and_warnings_describe_each_password(t *testing.T) {
 			if cfg.PasswordStatus != tc.wantStatus {
 				t.Errorf("Load(%s=%q) status = %q, want %q", tc.channel, tc.password, cfg.PasswordStatus, tc.wantStatus)
 			}
+			if got := cfg.Password.Reveal(); got != tc.wantPassword {
+				t.Errorf("Load(%s=%q) password = %q, want %q", tc.channel, tc.password, got, tc.wantPassword)
+			}
 			for _, msg := range all {
 				want := 0
 				if slices.Contains(tc.wantWarns, msg) {
 					want = 1
 				}
 				if got := logs.CountLevel(slog.LevelWarn, msg); got != want {
-					t.Errorf("Load(%s=%q, status %q) logged %d WARN records matching %q, want %d: the WARN set must describe the same classification the status reports (logs %v)",
+					t.Errorf("Load(%s=%q, status %q) logged %d WARN records matching %q, want %d: the WARN set must describe the password the status reports (logs %v)",
 						tc.channel, tc.password, tc.wantStatus, got, msg, want, logs.Messages())
 				}
 			}
-			// The healthy case is also a derivation: a configured password produces
-			// no quality WARN at all, and the file channel says so at INFO.
+			// A configured file password is reported at INFO.
 			if tc.wantStatus == passwordConfigured && tc.channel == "PFX_PASSWORD_FILE" &&
 				logs.CountLevel(slog.LevelInfo, "PFX password configured") != 1 {
 				t.Errorf("Load(%s=%q) did not report the configured mounted secret at INFO (logs %v)",
