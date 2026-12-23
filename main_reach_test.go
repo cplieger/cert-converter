@@ -33,6 +33,7 @@ func groupReadableProbe(ctx context.Context, dirs mounts.Paths, mode os.FileMode
 func TestRunWatcher_hands_the_start_reach_to_the_scanner(t *testing.T) {
 	t.Setenv("LOG_LEVEL", "info")
 	t.Setenv("PFX_PASSWORD", "test-password")
+	t.Setenv("OUTPUT_FILE_MODE", "")
 	output := t.TempDir()
 	useStopTestVolumes(t, output)
 	prevVerify := verifyVolumes
@@ -116,7 +117,7 @@ func TestRunWatcher_takes_OUTPUT_FILE_MODE_to_the_probe_and_the_guard(t *testing
 		t.Errorf("the start probe ran at %v, want once at 0640", probed)
 	}
 	if !ran {
-		t.Fatalf("the watcher ran no scan (logs %v)", logs.Messages())
+		t.Fatalf("the watch callback never ran, so the start seed was not read (logs %v)", logs.Messages())
 	}
 	if seed != nil {
 		t.Errorf("under OUTPUT_FILE_MODE=0640 a probe file only its owning group can read seeds %+v, want no condition", seed)

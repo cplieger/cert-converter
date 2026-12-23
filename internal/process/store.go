@@ -33,9 +33,6 @@ const outputPermRemediation = "check /output ownership and permissions for the U
 // store owns every touch of the output tree.
 type store struct {
 	root *os.Root
-	// fileMode is the mode every file this store writes takes (Options.FileMode);
-	// the zero value writes owner-only (outputpolicy.FileMode.Perm).
-	fileMode outputpolicy.FileMode
 	// log, keep and audit hold this scan's detail, its scan-wide records and the
 	// audits of the removals it completes, until Run decides (scanLog).
 	log, keep, audit *slog.Logger
@@ -46,6 +43,9 @@ type store struct {
 	reached map[string]struct{}
 	// written is every artifact this scan wrote, whose mtime dates this scan.
 	written map[string]struct{}
+	// fileMode is the mode every file this store writes takes (Options.FileMode);
+	// the zero value writes owner-only (outputpolicy.FileMode.Perm).
+	fileMode outputpolicy.FileMode
 	// maxEntries is this store's per-walk entry budget for the OUTPUT tree, injected
 	// from Options.MaxScanEntries exactly as scanWalk's is for /input.
 	maxEntries int

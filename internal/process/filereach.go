@@ -24,8 +24,8 @@ type FileReach struct {
 	First string
 	// Reach is that file's reading.
 	Reach filesafe.Reach
-	// Files is how many files read wider than owner-only; 0 for the start probe's
-	// prediction.
+	// Files is how many files read wider than their mode allows; the start
+	// probe's prediction counts as none.
 	Files int
 }
 
@@ -71,10 +71,10 @@ func expectedReach(mode os.FileMode) filesafe.PrincipalClass {
 }
 
 // beyond is the part of reach the guard reports: its classes less the expected
-// ones, nil when none is left. An unproven reach is returned whole, since
-// nothing shows that only the expected classes reach the file.
+// ones, nil when none is left. A reading grantOf calls unproven is returned
+// whole, since nothing shows that only the expected classes reach the file.
 func (r *fileReaches) beyond(reach *filesafe.Reach) *filesafe.Reach {
-	if reach == nil || reach.Kind == filesafe.ReachUnproven {
+	if reach == nil || grantOf(reach) == grantUnproven {
 		return reach
 	}
 	b := *reach

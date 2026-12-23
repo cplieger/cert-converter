@@ -154,6 +154,42 @@ func TestVerify_probes_at_the_mode_it_is_given(t *testing.T) {
 	}
 }
 
+// TestVerify_the_real_probe_reads_the_mode_it_wrote pins the real probe, not
+// only its options: on a folder only its owner can enter, a 0600 probe file
+// reads owner-only, and a 0640 one reads its owning group, by list or by mode
+// bits, and nothing else. A filesystem that does not show the reach skips.
+func TestVerify_the_real_probe_reads_the_mode_it_wrote(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mode os.FileMode
+		want filesafe.PrincipalClass // 0 for owner-only
+	}{
+		{0o600, 0},
+		{0o640, filesafe.PrincipalOwningGroup | filesafe.PrincipalGroupBits},
+	} {
+		t.Run(tc.mode.String(), func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			reach, refusals := Verify(t.Context(), Paths{Input: t.TempDir(), Output: dir}, tc.mode)
+			if len(refusals) != 0 {
+				t.Fatalf("Verify returned %d refusals, want none", len(refusals))
+			}
+			if reach != nil && reach.Kind == filesafe.ReachUnproven {
+				t.Skipf("this filesystem does not show a file's reach (%v)", reach)
+			}
+			switch {
+			case tc.want == 0 && reach != nil:
+				t.Errorf("Verify(%v) = reach %v, want owner-only", tc.mode, reach)
+			case tc.want != 0 && (reach == nil || reach.Kind != filesafe.ReachFile || reach.Principals&^tc.want != 0):
+				t.Errorf("Verify(%v) = reach %v, want a file only its owning group reaches", tc.mode, reach)
+			}
+		})
+	}
+}
+
 // TestVerify_reports_no_probe_outcome_after_a_stop pins that a probe that failed
 // while a stop landed reports no warning: the start ends as a shutdown.
 // Serial (no t.Parallel): it swaps the probe seam and slog.Default().

@@ -86,6 +86,7 @@ type Config struct {
 	InputPassword   masked.Secret
 	EncoderName     convert.EncoderType
 	Lifecycle       outputpolicy.Lifecycle
+	FileMode        outputpolicy.FileMode
 	Layout          outputpolicy.Layout
 	PasswordStatus  passwordStatus
 	// Exclude names the input paths the operator declared are not this app's to
@@ -109,8 +110,6 @@ type Config struct {
 	// InputPasswordReady is false when no input password is configured; PEM
 	// conversion remains available, and bundle conversion is disabled.
 	InputPasswordReady bool
-	// FileMode is OUTPUT_FILE_MODE, the mode every file written to /output takes.
-	FileMode outputpolicy.FileMode
 }
 
 // Load reads environment variables and returns a populated Config.

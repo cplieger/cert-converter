@@ -32,7 +32,7 @@ import (
 // the reap and layout flags at least as the previous scan did.
 type ScanResult struct {
 	// FileReach is the data_reach_wide instance after this scan: nil while no file
-	// this app wrote or found in /output reads wider than owner-only. A file the
+	// this app wrote or found in /output reads wider than its mode allows. A file the
 	// scan did not reach keeps its last reading, and until a scan runs to the end
 	// the start probe's prediction stands in for the files.
 	FileReach *FileReach
@@ -199,10 +199,14 @@ type Options struct {
 	ProbeReach *filesafe.Reach
 	// SecretFiles are the password files under /input, which no walk reads or
 	// names.
-	SecretFiles   layout.SecretFiles
-	Encoder       convert.EncoderType
-	Lifecycle     outputpolicy.Lifecycle
-	Layout        outputpolicy.Layout
+	SecretFiles layout.SecretFiles
+	Encoder     convert.EncoderType
+	Lifecycle   outputpolicy.Lifecycle
+	Layout      outputpolicy.Layout
+	// FileMode is the mode every file a scan writes in /output takes; the zero
+	// value is owner-only (FileMode.Perm). The file guard expects the reach it
+	// gives (expectedReach).
+	FileMode      outputpolicy.FileMode
 	CertsRoot     string
 	OutRoot       string
 	Password      masked.Secret
@@ -229,10 +233,6 @@ type Options struct {
 	// InputPasswordReady is false unless a non-blank value or the explicit
 	// empty-password opt-in was set.
 	InputPasswordReady bool
-	// FileMode is the mode every file a scan writes in /output takes; the zero
-	// value is owner-only (FileMode.Perm). The file guard expects the reach it
-	// gives (expectedReach).
-	FileMode outputpolicy.FileMode
 }
 
 // Scanner walks a certificate directory, resolves PEM pairs and PKCS#12

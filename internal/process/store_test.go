@@ -19,13 +19,13 @@ import (
 	"github.com/cplieger/go/masked"
 )
 
+// ownerOnlyMode is the mode a scan writes every file at by default.
+var ownerOnlyMode = outputpolicy.DefaultFileMode().Perm()
+
 // newOutputStore opens dir as a confined output root and returns the store under test,
 // closing the root when the test ends. The mirror of newInputSource: the four-line
 // open/check/close/construct preamble is otherwise spelled once per test, in two
 // different shapes.
-// ownerOnlyMode is the mode a scan writes every file at by default.
-var ownerOnlyMode = outputpolicy.DefaultFileMode().Perm()
-
 func newOutputStore(t *testing.T, dir string) *store {
 	t.Helper()
 	root, err := os.OpenRoot(dir)
@@ -784,15 +784,12 @@ func TestScannerRun_reports_but_does_not_rewrite_a_content_current_bundle_whose_
 }
 
 // TestScannerRun_a_write_for_its_own_reasons_installs_the_policy_mode pins the other half
-// of the report-only shape: this app DOES correct a lax mode, but only as a side effect of
-// a write it was performing anyway.
-//
-// A renewed certificate over a bundle the operator left at 0644 is replaced because its
-// CONTENT is stale, and the atomic replacement lands a fresh inode at ownerOnlyMode for free
-// (store.write's filesafe.WithMode). So the mode a real deployment carries is corrected
-// on its next renewal, with no write that exists only to change permissions -- exactly what
-// certbot's own key renewal does. Its converse is the test above: a bundle whose
-// certificate never renews keeps the mode the operator left it with.
+// of the report-only shape: this app corrects a lax mode only as a side effect of a write it
+// was performing anyway. A renewed certificate over a bundle the operator left at 0644 is
+// replaced because its CONTENT is stale, and the atomic replacement lands a fresh inode at
+// the configured mode (store.write's filesafe.WithMode), as certbot's own key renewal does,
+// with no write that exists only to change permissions. Its converse is the test above: a
+// bundle whose certificate never renews keeps the mode the operator left it with.
 func TestScannerRun_a_write_for_its_own_reasons_installs_the_policy_mode(t *testing.T) {
 	certsRoot := t.TempDir()
 	outRoot := t.TempDir()
@@ -852,20 +849,12 @@ func TestScannerRun_a_write_for_its_own_reasons_installs_the_policy_mode(t *test
 }
 
 // TestStoreInspect_treats_a_bundle_it_cannot_read_as_unverified_content pins the routing
-// for the mode family that is NOT a mode decision: an app-owned bundle at 0044, 0100, 0244
-// or 0204 cannot be READ by the nonroot runtime at all.
-//
-// That refusal is a CONTENT fact and not a mode one. The app cannot compare bytes it cannot
-// read, so the bundle is contentUnverified and is rewritten for the same reason an
-// oversized or undecodable prior is -- and the replacement lands at ownerOnlyMode, which is
-// the only way this app ever corrects a mode. The report-only shape above must not be read
-// as "a lax mode is never rewritten": that would be a real regression here, stranding the
-// operator with a bundle nothing can open and no write to replace it.
-//
-// The read is refused through the readBoundedFile seam rather than by chmodding the
-// fixture, because the suite runs as uid 0 in some containers and root ignores permission
-// bits: a chmodded fixture would be readable there, resolve to contentVerifiedCurrent, and
-// silently assert the opposite of the case.
+// for a mode the nonroot runtime cannot READ (an app-owned bundle at 0044, 0100, 0244 or
+// 0204): a CONTENT fact, not a mode one. The bundle is contentUnverified and is rewritten as
+// an oversized or undecodable prior is, landing at the configured mode, so the operator is
+// never left with a bundle nothing can open and no write to replace it. The read is refused
+// through the readBoundedFile seam, not a chmod: root ignores permission bits, so a
+// chmodded fixture would read as current there and silently assert the opposite case.
 // Serial: it swaps slog.Default() and the read seam.
 func TestStoreInspect_treats_a_bundle_it_cannot_read_as_unverified_content(t *testing.T) {
 	outRoot := t.TempDir()

@@ -53,6 +53,8 @@ func TestFileReaches_reports_only_the_reach_beyond_the_file_mode(t *testing.T) {
 		{"0640 owning group and a named user", outputpolicy.FileModeGroup, file(filesafe.PrincipalOwningGroup | filesafe.PrincipalNamedUser), grantACLUser},
 		{"0640 unproven with group bits", outputpolicy.FileModeGroup, unproven(filesafe.PrincipalGroupBits), grantUnproven},
 		{"0640 unproven", outputpolicy.FileModeGroup, unproven(0), grantUnproven},
+		{"0640 a file reading with no class", outputpolicy.FileModeGroup, file(0), grantUnproven},
+		{"0640 group bits beside a decoded list's owning group", outputpolicy.FileModeGroup, file(filesafe.PrincipalOwningGroup | filesafe.PrincipalGroupBits), grantUnproven},
 		{"0600 owning group by list", outputpolicy.FileModeOwner, file(filesafe.PrincipalOwningGroup), grantACLGroup},
 		{"0600 group bits", outputpolicy.FileModeOwner, file(filesafe.PrincipalGroupBits), grantGroup},
 		{"0600 unproven", outputpolicy.FileModeOwner, unproven(0), grantUnproven},
@@ -92,6 +94,23 @@ func TestFileReaches_reports_only_the_reach_beyond_the_file_mode(t *testing.T) {
 	}
 }
 
+// TestFileReaches_ranks_files_by_the_reach_beyond_the_mode pins the ranking under
+// 0640: a file whose excess is a named user ranks below one whose excess is a
+// named group, even when its whole reading, with the owning group, ranks as a
+// group too, and the instance carries the winner's whole reading.
+func TestFileReaches_ranks_files_by_the_reach_beyond_the_mode(t *testing.T) {
+	t.Parallel()
+	log := slog.New(slog.DiscardHandler)
+	r := &fileReaches{expect: expectedReach(outputpolicy.FileModeGroup.Perm())}
+	a := &filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalOwningGroup | filesafe.PrincipalNamedUser}
+	b := &filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalNamedGroup}
+	r.set(log, "a.pfx", a)
+	r.set(log, "b.pfx", b)
+	if inst := r.instance(); inst == nil || inst.First != "b.pfx" || inst.Grant != grantACLGroup || inst.Files != 2 || inst.Reach != *b {
+		t.Errorf("instance() = %+v, want b.pfx first with grant %s, 2 files and b's whole reading", inst, grantACLGroup)
+	}
+}
+
 // TestFileReaches_an_expected_reading_replaces_a_wide_one pins that a reading
 // within the mode replaces an earlier wide one for the same file, so the
 // condition clears, and that an expected probe prediction holds none.
@@ -114,7 +133,7 @@ func TestFileReaches_an_expected_reading_replaces_a_wide_one(t *testing.T) {
 
 // TestScannerRun_writes_every_file_at_the_configured_mode pins Options.FileMode's
 // wiring into the scan's writes: under 0640 every file a scan writes in /output,
-// the flat ownership record included, lands at 0640, and a written reading of
+// the PFX, the PEM pair and the flat ownership record, lands at 0640, and a written reading of
 // the owning group holds no condition; under the zero value the same files land
 // at 0600 and the same reading is reported.
 // Serial: it swaps slog.Default() and the write seam.
@@ -134,29 +153,29 @@ func TestScannerRun_writes_every_file_at_the_configured_mode(t *testing.T) {
 			in, out := t.TempDir(), t.TempDir()
 			writeSelfSignedPair(t, in, "live")
 			logs := captureLogs(t)
-			scanner := newVerdictScanner(in, out, Options{FileMode: tc.mode})
+			scanner := newVerdictScanner(in, out, Options{FileMode: tc.mode, Formats: outputpolicy.Formats{PFX: true, PEM: true}})
 
 			res := runScans(t, scanner, 1)
-			var files int
+			perms := map[string]os.FileMode{}
 			err := filepath.WalkDir(out, func(path string, d fs.DirEntry, err error) error {
 				if err != nil || d.IsDir() {
 					return err
 				}
-				files++
 				info, err := d.Info()
 				if err != nil {
 					return err
 				}
-				if perm := info.Mode().Perm(); perm != tc.wantPerm {
-					t.Errorf("FileMode %q wrote %s at %v, want %v", tc.mode, path, perm, tc.wantPerm)
-				}
-				return nil
+				rel, err := filepath.Rel(out, path)
+				perms[filepath.ToSlash(rel)] = info.Mode().Perm()
+				return err
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if files < 2 {
-				t.Fatalf("the scan wrote %d files, want the PFX and the ownership record", files)
+			for _, name := range []string{"live.pfx", "live.crt", "live.key", claimsFile} {
+				if perm, ok := perms[name]; !ok || perm != tc.wantPerm {
+					t.Errorf("FileMode %q: %s written %v at %v, want %v (files %v)", tc.mode, name, ok, perm, tc.wantPerm, perms)
+				}
 			}
 			switch {
 			case tc.wantGrant == "" && res.FileReach != nil:

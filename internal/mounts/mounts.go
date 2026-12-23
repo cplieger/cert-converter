@@ -229,15 +229,13 @@ const staleTempRemediation = "the unlink that would have removed it was just ref
 	"stale-temp sweep (the same unlink through the same handle) can only reclaim it once that refusal is gone: " +
 	"check that the UID in user: owns the output volume's host directory and that the mount is not read-only"
 
-// warnOutputNotWritable probes output write access under the running UID, through
-// the same confined handle the volume guard already proved openable, with a file
-// at mode, so its reach is what a converted file there gets, and returns the
-// probe file's reach. The probe checks ctx, the process's stop signal, once
-// before it creates anything; its stages are single filesystem calls the OS does
-// not make interruptible, so a stop cannot shorten a wedged mount. A stop that
-// landed while it ran ends the start as a shutdown, so the probe's outcome is
-// then not reported. The probe logs nothing itself: its reach is the caller's to
-// report.
+// warnOutputNotWritable probes output write access under the running UID with a
+// file at mode, through the handle the volume guard proved openable, and returns
+// the probe file's reach, what a converted file there gets. The probe checks ctx,
+// the stop signal, once before it creates anything; its stages are single calls the
+// OS does not make interruptible, so a stop cannot shorten a wedged mount. A stop
+// that landed while it ran ends the start as a shutdown, so its outcome is then not
+// reported. The probe logs nothing itself: its reach is the caller's to report.
 func warnOutputNotWritable(ctx context.Context, root *os.Root, mode os.FileMode) *filesafe.Reach {
 	res, err := probeOutputWritable(ctx, root, ".", filesafe.WithMode(mode), quiet)
 	switch {

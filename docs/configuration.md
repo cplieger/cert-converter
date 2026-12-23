@@ -135,7 +135,7 @@ Mount the output folder itself at `/output`. A link there, even to a folder, sto
 
 Create the host output folder before the first start, with write access for that user: owning it is the simplest way. With the default user, run `mkdir -p /path/to/converted/output && sudo chown 1000:1000 /path/to/converted/output`. If `.env` sets `PUID` and `PGID`, use those numbers. If `/output` is not writable, the startup log says so and every conversion fails.
 
-Generated files are mode `0600` by default and the folders cert-converter creates are `0750`, all owned by that user. The app that reads them must then run as the same user or as a privileged process. Group membership is not enough, because mode `0600` gives the group no read access. With `OUTPUT_FILE_MODE=0640`, an app in the files' group can read them, and [File modes](output-files.md#file-modes) says which group that is.
+Generated files are mode `0600` by default, cert-converter asks for mode `0750` on the folders it creates, and all are owned by that user. The app that reads them must then run as the same user or as a privileged process. Group membership is not enough, because mode `0600` gives the group no read access. With `OUTPUT_FILE_MODE=0640`, an app in the files' group can read them, and [File modes](output-files.md#file-modes) says which group that is.
 
 ## Commands
 
