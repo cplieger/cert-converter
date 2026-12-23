@@ -1385,8 +1385,8 @@ func TestLoad_warns_when_the_env_password_is_padded(t *testing.T) {
 }
 
 // TestLoad_warns_when_a_mounted_secret_password_is_padded pins the padding WARN on
-// the file channel: envx returns every byte of the file apart from at most one
-// trailing line ending, so a mounted secret an editor left with a leading space
+// the file channel: envx returns every byte of a nonblank file apart from at most
+// one trailing line ending, so a mounted secret an editor left with a leading space
 // or a trailing tab yields bundles the password without that space or tab does
 // not open, with health green. Gating the WARN on the env channel must fail this
 // test. The quiet cases keep it honest: one trailing LF or CRLF, which editors

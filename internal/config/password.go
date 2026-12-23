@@ -58,7 +58,8 @@ type resolvedPassword struct {
 // blank value is the empty password, refused unless PFX_ALLOW_EMPTY_PASSWORD is
 // enabled, with the remedy for the channel envx selected; any other value must
 // pass the encoding check. envx reports a blank value on either channel as
-// ErrBlankSecret; its other read errors pass through.
+// ErrBlankSecret and both channels unset as a MissingError, the two empty cases;
+// its other errors, such as a refused path or an unreadable file, pass through.
 func resolvePassword() (resolvedPassword, error) {
 	secret, source, secretErr := envx.SecretWithSource(pfxPasswordKey)
 	var missing *envx.MissingError
