@@ -12,12 +12,11 @@ import (
 	"github.com/cplieger/go/masked"
 )
 
-// errEmptyPassword indicates the resolved PFX password is empty or blank (no
-// visible character) and the PFX_ALLOW_EMPTY_PASSWORD opt-out is not set. Each
-// return site appends the remedy for the channel that supplied the value.
-var errEmptyPassword = errors.New(
-	"the resolved PFX password is empty or blank, meaning it holds no visible character",
-)
+// errEmptyPassword indicates the resolved PFX password is empty or blank (made
+// only of White_Space or Default_Ignorable_Code_Point characters) and the
+// PFX_ALLOW_EMPTY_PASSWORD opt-out is not enabled. Each return site appends the
+// remedy for the channel that supplied the value.
+var errEmptyPassword = errors.New("the resolved PFX password is empty or blank")
 
 // The remedies for errEmptyPassword: a configured file wins over PFX_PASSWORD,
 // so setting PFX_PASSWORD alone cannot fix a blank file.
@@ -31,11 +30,11 @@ const (
 // a non-BMP rune, or an embedded NUL and cannot be represented safely by PKCS#12.
 var errUnencodablePassword = errors.New("the configured PFX password cannot be encoded by PKCS#12")
 
-// passwordStatus is a non-secret classification of how well the resolved PFX password
-// protects the private key inside every generated PFX file.
+// passwordStatus records, without the secret, whether the resolved PFX password
+// is empty or configured.
 type passwordStatus string
 
-// The PFX password classifications. envx refuses a blank value, so a resolved
+// The resolved password statuses. envx refuses a blank value, so a resolved
 // password is empty (unset, or blank under the opt-out) or configured.
 const (
 	// passwordEmpty means the password is empty.
@@ -47,7 +46,7 @@ const (
 // resolvedPassword is the outcome of the PFX-password channel resolution: the value, its
 // status, whether it is a blank value the opt-out let through as the empty password
 // (logPasswordDelivery reports it, so warnPasswordStrength's generic guidance is
-// suppressed), and the path of the file that supplied it, if one did.
+// suppressed), and the path of the selected PFX_PASSWORD_FILE, a blank one included.
 type resolvedPassword struct {
 	Value    masked.Secret
 	Status   passwordStatus
@@ -55,10 +54,11 @@ type resolvedPassword struct {
 	Blank    bool
 }
 
-// resolvePassword resolves the PFX password from the two channels and applies
-// both startup refusals. envx refuses a blank value on either channel as
-// ErrBlankSecret, so PFX_ALLOW_EMPTY_PASSWORD governs an unset password and a
-// blank one alike.
+// resolvePassword resolves the PFX password from the two channels. An unset or
+// blank value is the empty password, refused unless PFX_ALLOW_EMPTY_PASSWORD is
+// enabled, with the remedy for the channel envx selected; any other value must
+// pass the encoding check; envx's file errors pass through. envx refuses a blank
+// value on either channel as ErrBlankSecret.
 func resolvePassword() (resolvedPassword, error) {
 	secret, source, secretErr := envx.SecretWithSource(pfxPasswordKey)
 	var missing *envx.MissingError
@@ -97,8 +97,8 @@ func resolvePassword() (resolvedPassword, error) {
 
 var pfxPasswordKey = envx.K("PFX_PASSWORD")
 
-// secretFilePath rereads KEY_FILE when KEY's value came from that file, and
-// answers the path it names.
+// secretFilePath answers the path KEY_FILE names when envx selected that file
+// for KEY, a blank file accepted under the opt-out included.
 func secretFilePath(key envx.Key, source envx.SecretSource) string {
 	if source != envx.SecretSourceFile {
 		return ""
@@ -153,9 +153,7 @@ func passwordChannel(source envx.SecretSource) string {
 }
 
 // warnPasswordStrength warns when generated PFX files carry the empty password,
-// unless logPasswordDelivery already reported the blank value that caused it. A
-// configured password logs nothing beyond the non-secret status in the startup
-// line.
+// unless logPasswordDelivery already reported the blank value that caused it.
 func warnPasswordStrength(status passwordStatus, blankReported bool) {
 	if status != passwordEmpty || blankReported {
 		return

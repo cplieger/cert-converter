@@ -84,7 +84,7 @@ Settings are environment variables, read when the container starts, so recreate 
 | `OUTPUT_FORMATS` | `pfx`, `pem` or `pfx,pem`. `pem` writes a `<name>.crt` and an unencrypted `<name>.key`. | `pfx` |
 | `OUTPUT_LAYOUT` | `flat` names each output after its certificate's own folder, so `<issuer>/<site>/<site>.crt` becomes `<site>/<site>.pfx`. `mirror` copies the whole folder path from `/input`. | `flat` |
 | `OUTPUT_LIFECYCLE` | What happens to output whose certificate is gone: `warn` logs it, `sync` deletes it, `keep` stays silent. | `warn` |
-| `INPUT_PFX_PASSWORD` | Password for PFX or P12 files under `/input`. Bundle input stays off while it and `INPUT_PFX_PASSWORD_FILE` are unset. Set but empty while `INPUT_PFX_PASSWORD_FILE` is unset, it stops the container at start. | _(unset)_ |
+| `INPUT_PFX_PASSWORD` | Password for PFX or P12 files under `/input`. Bundle input stays off while it and `INPUT_PFX_PASSWORD_FILE` are unset. Set but empty or blank while `INPUT_PFX_PASSWORD_FILE` is unset, it stops the container at start. | _(unset)_ |
 | `INPUT_EXCLUDE_PATHS` | Comma-separated paths under `/input` to leave unconverted. | _(unset)_ |
 | `FALLBACK_SCAN_HOURS` | Hours between full rechecks of `/input`, which catch changes the file watch missed. `0`, `false` and values above `24` mean one recheck every 24 hours. | `6` |
 | `METRICS_LISTEN_ADDR` | Address for a Prometheus metrics page, `/healthz` and `/readyz`, for example `:9468`. Empty opens no port. | _(unset)_ |
@@ -115,7 +115,7 @@ With `OUTPUT_FORMATS` set to `pem`, each private key is written as a plain `.key
 The image's Docker healthcheck runs `/cert-watcher health` every 30 seconds. It passes when the last scan read `/input` with no failed conversion and no name collision. That scan must also have ended within the last three recheck intervals, 18 hours on the 6-hour default. Otherwise the container is unhealthy until the next clean scan. Docker does not restart an unhealthy container by itself, and an unhealthy container notifies nobody. [Monitoring and alerts](docs/monitoring.md) says what does.
 
 - `refusing to start` in the log means a mount is missing, the container's user cannot open it, or `/output` is a link. The `remediation` field names the fix.
-- `the resolved PFX password is empty or blank` means the password is missing, or is made only of whitespace or default-ignorable characters such as a byte-order mark. The message ends with the fix, and [Passwords](docs/configuration.md#passwords) explains both sources.
+- `the resolved PFX password is empty or blank` means the password is missing, empty, or made only of whitespace or default-ignorable characters such as a byte-order mark. The message ends with the fix, and [Passwords](docs/configuration.md#passwords) explains both sources.
 - `the output volume is not writable by the running UID` means the output folder is not writable, and the `remediation` field names why. Most often the folder does not belong to the container's user, so run the `chown` from Quick start step 3 with your `PUID` and `PGID`.
 - `output name collision` means two certificate folders share a name. Rename one, or set `OUTPUT_LAYOUT=mirror`.
 
