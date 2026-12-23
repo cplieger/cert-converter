@@ -14,7 +14,7 @@ import (
 
 // errEmptyPassword indicates the resolved PFX password is empty or blank (made
 // only of White_Space or Default_Ignorable_Code_Point characters) and the
-// PFX_ALLOW_EMPTY_PASSWORD opt-out is not set. Each return site appends the
+// PFX_ALLOW_EMPTY_PASSWORD opt-out is not enabled. Each return site appends the
 // remedy for the channel that supplied the value.
 var errEmptyPassword = errors.New("the resolved PFX password is empty or blank")
 
@@ -54,11 +54,11 @@ type resolvedPassword struct {
 	Blank    bool
 }
 
-// resolvePassword resolves the PFX password from the two channels, refuses an
-// empty one without the opt-out and an unencodable one always, and passes on
-// envx's file errors. envx refuses a blank value on either channel as
-// ErrBlankSecret, so PFX_ALLOW_EMPTY_PASSWORD governs an unset password and a
-// blank one alike.
+// resolvePassword resolves the PFX password from the two channels. An unset or
+// blank value is the empty password, refused unless PFX_ALLOW_EMPTY_PASSWORD is
+// enabled, with the remedy for the channel envx selected; any other value must
+// pass the encoding check; envx's file errors pass through. envx refuses a blank
+// value on either channel as ErrBlankSecret.
 func resolvePassword() (resolvedPassword, error) {
 	secret, source, secretErr := envx.SecretWithSource(pfxPasswordKey)
 	var missing *envx.MissingError
@@ -97,8 +97,8 @@ func resolvePassword() (resolvedPassword, error) {
 
 var pfxPasswordKey = envx.K("PFX_PASSWORD")
 
-// secretFilePath rereads KEY_FILE when KEY's value came from that file, and
-// answers the path it names.
+// secretFilePath answers the path KEY_FILE names when envx selected that file
+// for KEY, a blank file accepted under the opt-out included.
 func secretFilePath(key envx.Key, source envx.SecretSource) string {
 	if source != envx.SecretSourceFile {
 		return ""

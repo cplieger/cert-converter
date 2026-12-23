@@ -119,13 +119,12 @@ func TestParseFallbackInterval_clamps_every_value_above_the_ceiling(t *testing.T
 }
 
 // TestLoad_password_file_outcome_follows_the_blank_rule pins the one blank rule
-// at the app's boundary: a PFX_PASSWORD_FILE value with no rune outside
-// White_Space and Default_Ignorable_Code_Point is refused as blank by envx, a
-// nonblank one holding NUL or a rune outside the BMP is refused as unencodable,
-// and any other value is the configured password, minus at most one trailing
-// line ending. Each refusal carries its own sentinel only. The pools are drawn
-// explicitly because arbitrary text almost never yields a blank value, and the
-// file channel carries NUL, which an environment variable cannot. Serial.
+// at the app's boundary, over valid UTF-8 drawn from two rune pools: a
+// PFX_PASSWORD_FILE value with no rune outside White_Space and
+// Default_Ignorable_Code_Point is refused as blank, a nonblank one holding NUL or
+// a rune outside the BMP as unencodable, and the two refusals exclude each other;
+// any other value is the configured password minus at most one final LF or CRLF.
+// The file channel carries NUL, which an environment variable cannot. Serial.
 func TestLoad_password_file_outcome_follows_the_blank_rule(t *testing.T) {
 	blank := []rune{' ', '\t', '\n', '\r', '\u00a0', '\u3000', '\u2028', '\ufeff', '\u200b', '\u00ad', '\u2060', '\u3164', '\U000E01F0'}
 	outsideBlank := []rune{'a', 'Z', '9', '!', '\u00e9', '\u65e5', '\x00', '\ufffd', '\u0600', '\ufff9', '\ufffa', '\ufffb', '\U000110BD', '\U00013430'}

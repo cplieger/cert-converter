@@ -509,10 +509,10 @@ func TestLoad_blank_password_reports_only_the_blank_warning(t *testing.T) {
 // the FALLBACK_SCAN_HOURS opt-out, which names a latency tradeoff: the watcher
 // keeps a reconciliation floor and a health-marker deadline in every
 // configuration, so the operator gives up recovery on their own cadence only.
-// It fires only for the explicit opt-out; an empty, whitespace-only or invalid
-// value falls back to the supervised 6h default and stays silent. The interval
-// is asserted beside the warning so the two cannot drift. Serial: it swaps
-// slog.Default().
+// It fires only for the explicit opt-out: an empty, whitespace-only or invalid
+// value falls back to the supervised 6h default without it (an invalid one draws
+// its own repair WARN). The interval is asserted beside the warning so the two
+// cannot drift. Serial: it swaps slog.Default().
 func TestLoad_warns_when_the_fallback_rescan_is_disabled(t *testing.T) {
 	// Matches only the opt-out WARN: the repair diagnostics read "invalid
 	// FALLBACK_SCAN_HOURS, ..." and "FALLBACK_SCAN_HOURS too large, ...".
@@ -530,8 +530,8 @@ func TestLoad_warns_when_the_fallback_rescan_is_disabled(t *testing.T) {
 		{"padded zero opts out and warns", " 0 ", 0, true},
 		{"unset default is silent", "", 6 * time.Hour, false},
 		{"whitespace-only value is silent", "   ", 6 * time.Hour, false},
-		{"invalid value is silent", "abc", 6 * time.Hour, false},
-		{"non-canonical zero is silent", "00", 6 * time.Hour, false},
+		{"invalid value draws no opt-out WARN", "abc", 6 * time.Hour, false},
+		{"non-canonical zero draws no opt-out WARN", "00", 6 * time.Hour, false},
 		{"explicit interval is silent", "12", 12 * time.Hour, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -709,11 +709,10 @@ func TestLoad_empty_password_optout_requires_literal_true(t *testing.T) {
 }
 
 // TestLoad_password_status_agrees_with_its_warning pins that the
-// Config.PasswordStatus main reports and the "PFX_PASSWORD is ..." WARN agree,
-// and that a real password draws no such WARN (the value is a secret, so only
-// its status is logged). Load emits other startup records, the padding WARN
-// included, so the assertion covers that family only. Serial: it mutates env
-// and slog.Default.
+// Config.PasswordStatus main reports and the empty or blank password WARN
+// ("PFX_PASSWORD is ...") agree, and that a real password draws neither. Load
+// emits other startup records, the padding WARN included, so the assertion
+// covers that family only. Serial: it mutates env and slog.Default.
 func TestLoad_password_status_agrees_with_its_warning(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -748,7 +747,7 @@ func TestLoad_password_status_agrees_with_its_warning(t *testing.T) {
 			}
 			if tc.wantWarnSub == "" {
 				if logs.Contains("PFX_PASSWORD is ") {
-					t.Errorf("Load() with PFX_PASSWORD=%q logged %v, want no password warning for a real password",
+					t.Errorf("Load() with PFX_PASSWORD=%q logged %v, want no empty or blank password WARN for a real password",
 						tc.password, logs.Messages())
 				}
 				return
@@ -1284,17 +1283,19 @@ func TestLoad_blank_secret_file_error_names_the_file_variable(t *testing.T) {
 	if !strings.Contains(err.Error(), "from PFX_PASSWORD_FILE") {
 		t.Errorf("Load(blank password file) error = %q, want it to name PFX_PASSWORD_FILE", err)
 	}
-	if strings.Contains(err.Error(), path) {
-		t.Errorf("Load(blank password file) error = %q, names the secret file path %q", err, path)
+	if strings.Contains(err.Error(), path) || strings.Contains(err.Error(), filepath.Base(path)) {
+		t.Errorf("Load(blank password file) error = %q, names the secret file path %q or its name", err, path)
 	}
 	if !strings.HasSuffix(err.Error(), ". "+wantOutputFileRemedy) {
 		t.Errorf("Load(blank password file) error = %q, want remediation for the configured file channel", err)
 	}
 }
 
-// The output remedies as an operator must read them, written apart from the
-// constants so a shortened remedy fails the tests that check it.
+// The output refusal's summary and remedies as an operator must read them,
+// written apart from the constants so an edited message fails the tests that
+// check it.
 const (
+	wantOutputSummary    = "the resolved PFX password is empty or blank"
 	wantOutputEnvRemedy  = "Set PFX_PASSWORD, or set PFX_ALLOW_EMPTY_PASSWORD=true"
 	wantOutputFileRemedy = "Write a password into the file PFX_PASSWORD_FILE names, or unset PFX_PASSWORD_FILE and set PFX_PASSWORD, or set PFX_ALLOW_EMPTY_PASSWORD=true"
 )
@@ -1334,6 +1335,13 @@ func TestLoad_empty_password_remedy_names_the_channel_that_supplied_it(t *testin
 			}
 			if !strings.HasSuffix(err.Error(), ". "+tc.remedy) {
 				t.Errorf("Load(%s) error = %q, want it to end with %q", tc.name, err, tc.remedy)
+			}
+			summary := wantOutputSummary + ". "
+			if tc.envxBlank {
+				summary = wantOutputSummary + ": "
+			}
+			if !strings.HasPrefix(err.Error(), summary) {
+				t.Errorf("Load(%s) error = %q, want it to start with %q", tc.name, err, summary)
 			}
 			if got := errors.Is(err, envx.ErrBlankSecret); got != tc.envxBlank {
 				t.Errorf("Load(%s) error = %v carries envx.ErrBlankSecret = %v, want %v", tc.name, err, got, tc.envxBlank)
@@ -1439,10 +1447,8 @@ func TestLoad_warns_when_a_mounted_secret_password_is_padded(t *testing.T) {
 // TestLoad_uses_the_env_password_verbatim pins the contract the padding WARN only
 // describes: PFX_PASSWORD is embedded in every bundle exactly as configured,
 // surrounding whitespace included (the file channel's half is
-// TestLoad_password_file_is_verbatim_and_takes_precedence_over_env). Normalising
-// the value on the way into Config would keep every other test green while
-// protecting each .pfx with a password nobody configured. Serial: it swaps
-// slog.Default().
+// TestLoad_password_file_is_verbatim_and_takes_precedence_over_env). Serial: it
+// swaps slog.Default().
 func TestLoad_uses_the_env_password_verbatim(t *testing.T) {
 	const padded = "  s3cret\t"
 	t.Setenv("PFX_PASSWORD", padded)
@@ -1615,7 +1621,8 @@ func TestLoad_refused_password_file_never_falls_back_to_PFX_PASSWORD(t *testing.
 		{"BOM file", "\ufeff", errEmptyPassword},
 		{"Hangul filler file", "\u3164", errEmptyPassword},
 		{"unencodable file", "pw-\U0001F600", errUnencodablePassword},
-		{"supplementary format character file", "\U00013430", errUnencodablePassword},
+		{"U+110BD file", "\U000110BD", errUnencodablePassword},
+		{"U+13430 file", "\U00013430", errUnencodablePassword},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "pfx")
@@ -1625,8 +1632,13 @@ func TestLoad_refused_password_file_never_falls_back_to_PFX_PASSWORD(t *testing.
 			t.Setenv("PFX_PASSWORD", "a-real-password")
 			t.Setenv("PFX_PASSWORD_FILE", path)
 
-			if _, err := Load(); !errors.Is(err, tc.cause) {
+			_, err := Load()
+			if !errors.Is(err, tc.cause) {
 				t.Fatalf("Load(%s, PFX_PASSWORD set) = %v, want errors.Is(..., %v)", tc.name, err, tc.cause)
+			}
+			blank := tc.cause == errEmptyPassword
+			if errors.Is(err, envx.ErrBlankSecret) != blank || (blank && errors.Is(err, errUnencodablePassword)) || (!blank && errors.Is(err, errEmptyPassword)) {
+				t.Errorf("Load(%s) = %v, want the %v refusal alone, carrying envx.ErrBlankSecret only for a blank file", tc.name, err, tc.cause)
 			}
 		})
 	}
@@ -1916,13 +1928,15 @@ func TestLoad_refuses_a_supplementary_format_password_as_unencodable(t *testing.
 const paddedPasswordWarn = "the PFX password has leading or trailing whitespace"
 
 // setPasswordChannel configures the PFX password through exactly one delivery
-// channel, so a test can assert that both channels reach the same decision without
-// each case re-deriving the isolation. The file channel writes the bytes as given
-// and adds no line ending; envx removes one trailing line ending when it reads.
+// channel and unsets the other (both, for ""), so a test can assert that both
+// channels reach the same decision. The file channel writes the bytes as given
+// and adds no line ending; envx removes at most one final LF or CRLF from an
+// accepted value.
 func setPasswordChannel(t *testing.T, channel, password string) {
 	t.Helper()
 	switch channel {
 	case "PFX_PASSWORD":
+		unsetEnv(t, "PFX_PASSWORD_FILE")
 		t.Setenv("PFX_PASSWORD", password)
 	case "PFX_PASSWORD_FILE":
 		path := filepath.Join(t.TempDir(), "pfx-password")
@@ -1932,7 +1946,8 @@ func setPasswordChannel(t *testing.T, channel, password string) {
 		unsetEnv(t, "PFX_PASSWORD")
 		t.Setenv("PFX_PASSWORD_FILE", path)
 	case "":
-		// Neither channel: TestMain left both unset.
+		unsetEnv(t, "PFX_PASSWORD")
+		unsetEnv(t, "PFX_PASSWORD_FILE")
 	default:
 		t.Fatalf("unknown password channel %q", channel)
 	}
