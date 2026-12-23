@@ -652,10 +652,9 @@ func TestLoad_unreadable_password_file_fails_loudly(t *testing.T) {
 			// Built by concatenation: filepath.Join would clean the ".." away.
 			return dir + "/sub/../pfx"
 		}},
-		// Which non-traversing spellings envx refuses (a "pfx..v2" filename,
-		// say) is envx's acceptance set, not this app's contract, so it is not
-		// pinned here. This app depends on the case above: a path that
-		// traverses is a startup failure the opt-out cannot rescue.
+		// Which other paths envx refuses is envx's contract, not this app's,
+		// so only the traversing path above is pinned: it is a startup
+		// failure the opt-out cannot rescue.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PFX_PASSWORD", "from-env")
@@ -1042,10 +1041,10 @@ func TestCheckPasswordEncodable_refuses_every_unrepresentable_shape(t *testing.T
 		},
 		{
 			name:            "non-BMP character",
-			password:        "password-\U0001F600",
+			password:        "sentinel-secret-\U0001F600",
 			wantMessage:     "outside the Basic Multilingual Plane",
 			wantRemediation: "choose a password made of BMP characters",
-			secretNeedle:    "password-\U0001F600",
+			secretNeedle:    "sentinel-secret",
 		},
 		{
 			name:            "embedded NUL",
@@ -1386,10 +1385,10 @@ func TestLoad_warns_when_the_env_password_is_padded(t *testing.T) {
 }
 
 // TestLoad_warns_when_a_mounted_secret_password_is_padded pins the padding WARN on
-// the file channel: envx returns every byte of the file apart from at most one
-// trailing line ending, so a mounted secret an editor left with a leading space
-// or a trailing tab yields bundles nobody can open with the secret's visible
-// text, with health green. Gating the WARN on the env channel must fail this
+// the file channel: envx returns every byte of a nonblank file apart from at most
+// one trailing line ending, so a mounted secret an editor left with a leading space
+// or a trailing tab yields bundles the password without that space or tab does
+// not open, with health green. Gating the WARN on the env channel must fail this
 // test. The quiet cases keep it honest: one trailing LF or CRLF, which editors
 // add, is not padding and must not warn. Serial: it swaps slog.Default().
 func TestLoad_warns_when_a_mounted_secret_password_is_padded(t *testing.T) {
@@ -1611,7 +1610,9 @@ func TestLoad_warns_when_a_blank_file_overrides_a_configured_env_password(t *tes
 
 // TestLoad_refused_password_file_never_falls_back_to_PFX_PASSWORD pins that a file
 // that stops startup is refused, never replaced by the working PFX_PASSWORD beside
-// it: the file channel is authoritative.
+// it: the file channel is authoritative. The opt-out lets a blank file through as
+// the empty password (the test above), never an unencodable one, so each
+// unencodable file is refused with the opt-out set too.
 func TestLoad_refused_password_file_never_falls_back_to_PFX_PASSWORD(t *testing.T) {
 	for _, tc := range []struct {
 		name, content string
@@ -1624,23 +1625,30 @@ func TestLoad_refused_password_file_never_falls_back_to_PFX_PASSWORD(t *testing.
 		{"U+110BD file", "\U000110BD", errUnencodablePassword},
 		{"U+13430 file", "\U00013430", errUnencodablePassword},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "pfx")
-			if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PFX_PASSWORD", "a-real-password")
-			t.Setenv("PFX_PASSWORD_FILE", path)
+		blank := tc.cause == errEmptyPassword
+		optouts := []string{absent}
+		if !blank {
+			optouts = append(optouts, "true")
+		}
+		for _, optout := range optouts {
+			t.Run(tc.name+", PFX_ALLOW_EMPTY_PASSWORD "+optout, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "pfx")
+				if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PFX_PASSWORD", "a-real-password")
+				t.Setenv("PFX_PASSWORD_FILE", path)
+				setUnlessAbsent(t, "PFX_ALLOW_EMPTY_PASSWORD", optout)
 
-			_, err := Load()
-			if !errors.Is(err, tc.cause) {
-				t.Fatalf("Load(%s, PFX_PASSWORD set) = %v, want errors.Is(..., %v)", tc.name, err, tc.cause)
-			}
-			blank := tc.cause == errEmptyPassword
-			if errors.Is(err, envx.ErrBlankSecret) != blank || (blank && errors.Is(err, errUnencodablePassword)) || (!blank && errors.Is(err, errEmptyPassword)) {
-				t.Errorf("Load(%s) = %v, want the %v refusal alone, carrying envx.ErrBlankSecret only for a blank file", tc.name, err, tc.cause)
-			}
-		})
+				_, err := Load()
+				if !errors.Is(err, tc.cause) {
+					t.Fatalf("Load(%s, PFX_PASSWORD set) = %v, want errors.Is(..., %v)", tc.name, err, tc.cause)
+				}
+				if errors.Is(err, envx.ErrBlankSecret) != blank || (blank && errors.Is(err, errUnencodablePassword)) || (!blank && errors.Is(err, errEmptyPassword)) {
+					t.Errorf("Load(%s) = %v, want the %v refusal alone, carrying envx.ErrBlankSecret only for a blank file", tc.name, err, tc.cause)
+				}
+			})
+		}
 	}
 }
 
