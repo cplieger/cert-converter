@@ -83,7 +83,6 @@ func (h *scanHandler) Enabled(ctx context.Context, level slog.Level) bool {
 	return h.next.Enabled(ctx, level)
 }
 
-//nolint:gocritic // slog.Handler takes the record by value.
 func (h *scanHandler) Handle(_ context.Context, r slog.Record) error {
 	h.held.hold(&heldRecord{handler: h.next, record: r.Clone(), kind: h.kind})
 	return nil
