@@ -94,8 +94,6 @@ func refusalReason(err error) CurrencyReason {
 // pfxPreamble models just enough of the PFX PDU to reach the MAC algorithm and the
 // authSafe. Field order is the DER SEQUENCE order from RFC 7292 and cannot be
 // reordered for struct packing: encoding/asn1 maps fields positionally.
-//
-//nolint:govet // DER SEQUENCE order (RFC 7292); see the doc comment above.
 type pfxPreamble struct {
 	Version  int
 	AuthSafe contentInfo
@@ -207,7 +205,7 @@ func sequenceElements(der []byte, what string, maxElements int) ([][]byte, error
 	return elements, nil
 }
 
-//nolint:govet // DER SEQUENCE order (RFC 7292); see pfxPreamble.
+// encryptedData's fields are in DER SEQUENCE order (RFC 7292); see pfxPreamble.
 type encryptedData struct {
 	Version              int
 	EncryptedContentInfo encryptedContentInfo
@@ -259,7 +257,7 @@ type pbmac1Params struct {
 // every fixed choice a profile makes: the iteration count, the derived key length
 // PBMAC1 must state, and the pseudorandom function.
 //
-//nolint:govet // DER SEQUENCE order (RFC 8018 §A.2); see pfxPreamble.
+// The fields are in DER SEQUENCE order (RFC 8018 §A.2); see pfxPreamble.
 type pbkdf2Params struct {
 	Salt       asn1.RawValue
 	Iterations int
