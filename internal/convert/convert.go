@@ -19,7 +19,7 @@ import (
 	"strings"
 
 	"github.com/cplieger/cert-converter/internal/logtext"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/textsafe/v2"
 )
 
 // PEM block type constants.

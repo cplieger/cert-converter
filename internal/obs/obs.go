@@ -13,7 +13,7 @@ import (
 	"github.com/cplieger/cert-converter/internal/logtext"
 	"github.com/cplieger/cert-converter/internal/process"
 	"github.com/cplieger/go/measure/v3"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/textsafe/v2"
 )
 
 // recordMessage is the end-of-scan record's message. The shipped log rules select

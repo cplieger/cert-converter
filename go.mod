@@ -12,7 +12,7 @@ require (
 	github.com/cplieger/go/measure/v3 v3.0.0-dev.7
 	github.com/cplieger/go/pathinside v1.2.0-dev.4
 	github.com/cplieger/go/slogx v1.2.0-dev.8
-	github.com/cplieger/go/textsafe v1.2.0-dev.4
+	github.com/cplieger/go/textsafe/v2 v2.0.0-dev.2
 	github.com/fsnotify/fsnotify v1.10.1
 	pgregory.net/rapid v1.3.0
 	software.sslmate.com/src/go-pkcs12 v0.8.0
@@ -25,6 +25,7 @@ require (
 	github.com/cplieger/go/jsonx/v2 v2.0.0-dev.3 // indirect
 	github.com/cplieger/go/proxyrule v1.0.0-dev.3 // indirect
 	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.26 // indirect
+	github.com/cplieger/go/textsafe v1.2.0-dev.4 // indirect
 	github.com/cplieger/go/urlform v1.3.0-dev.6 // indirect
 	github.com/valyala/fastrand v1.1.0 // indirect
 	github.com/valyala/histogram v1.2.0 // indirect

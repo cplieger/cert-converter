@@ -10,7 +10,7 @@ package logtext
 import (
 	"strconv"
 
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/textsafe/v2"
 )
 
 // Marker is the truncation suffix Path, CapJoin and internal/convert hand textsafe.
